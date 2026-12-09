@@ -191,7 +191,7 @@ run_sync() {
       | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
     rc=$?
     if [ "$rc" -eq 3 ]; then degraded=3; elif [ "$rc" -ne 0 ]; then return "$rc"; fi
-    log "bis-sitemap OK"
+    if [ "$rc" -eq 3 ]; then log "bis-sitemap DEGRADED"; else log "bis-sitemap OK"; fi
     python -m cb_corpus repec --incremental --download 2>&1 \
       | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
     rc=$?
@@ -201,13 +201,13 @@ run_sync() {
       | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
     rc=$?
     if [ "$rc" -eq 3 ]; then degraded=3; elif [ "$rc" -ne 0 ]; then return "$rc"; fi
-    log "bis-sitemap OK"
+    if [ "$rc" -eq 3 ]; then log "bis-sitemap DEGRADED"; else log "bis-sitemap OK"; fi
     python -m cb_corpus repec --download 2>&1 \
       | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
     rc=$?
     if [ "$rc" -eq 3 ]; then degraded=3; elif [ "$rc" -ne 0 ]; then return "$rc"; fi
   fi
-  log "catalogs OK"
+  if [ "$degraded" -eq 3 ]; then log "catalogs DEGRADED"; else log "catalogs OK"; fi
   # Phase 3: native bank-site fan-out (unchanged mechanics from PR #3).
   run_discover
   rc=$?
