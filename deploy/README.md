@@ -346,7 +346,9 @@ weekly run reads corrected dates. Expect exactly this, and nothing else:
 - `gb A3` and `gb E1` get real intervals — about 46 and 92 days instead of 366 (all their rows
   used to sit on 1 January). No alert. (Month precision is kept by the default
   `CADENCE_DROP_PRECISIONS=year`; with `month,year` both series become `unjudged`.)
-- **One new series, `jp A3`, is reported overdue** (`NEW OVERDUE jp A3`, logged once). It was
+- **One new series, `jp A3`, is reported overdue** (`NEW OVERDUE jp A3`, logged once;
+  with `NTFY_URL` set and a failing push it is logged again on every run until a push is
+  delivered, since the state only records it once the push gets through). It was
   not judged before (too few dated rows). It is structural, not a silence: BoJ minutes are
   dated at their meeting and released after the following meeting, so the newest row is
   always about one interval old and the series alerts again after each recovery.

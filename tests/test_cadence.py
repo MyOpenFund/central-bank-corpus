@@ -767,3 +767,33 @@ def test_failed_ntfy_push_leaves_series_unmarked_so_next_run_alerts_again(
     calls3 = _capture_curl(monkeypatch, fail=False)
     run_cadence_watch(cfg, write=True, today=today)
     assert calls3 == []
+
+
+def test_muted_series_with_ntfy_is_recorded_and_not_pushed(tmp_path, monkeypatch, capsys):
+    cfg = _mk_cfg(tmp_path)
+    today = _overdue_series(cfg)
+    CadenceState(cfg).seed_mute("ecb", "D3", reason="retired")
+    calls = _capture_curl(monkeypatch, fail=False)
+
+    run_cadence_watch(cfg, write=True, today=today)
+
+    assert calls == []
+    assert CadenceState(cfg).is_known_overdue("ecb", "D3") is True
+
+
+def test_failed_push_records_the_muted_series_only(tmp_path, monkeypatch, capsys):
+    cfg = _mk_cfg(tmp_path)
+    today = _overdue_series(cfg)  # ecb D3, new and not muted
+    dates = [date(2024, 1, 1) + timedelta(days=30 * i) for i in range(12)]
+    _write(cfg, [_rec("us", DocType.D1, d) for d in dates])  # us D1, muted
+    CadenceState(cfg).seed_mute("us", "D1", reason="retired")
+    calls = _capture_curl(monkeypatch, fail=True)
+
+    run_cadence_watch(cfg, write=True, today=today)
+
+    assert len(calls) == 1
+    body = calls[0][calls[0].index("--data-binary") + 1]
+    assert "ecb D3" in body and "us D1" not in body
+    state = CadenceState(cfg)
+    assert state.is_known_overdue("us", "D1") is True
+    assert state.is_known_overdue("ecb", "D3") is False
