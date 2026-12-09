@@ -705,3 +705,65 @@ def test_unlabelled_first_of_january_rows_follow_the_year_rows(tmp_path, monkeyp
         dropped: dict = {}
         compute_series(cfg, today=date(2026, 1, 5), dropped=dropped)
         assert dropped.get(("gb", "E1"), 0) == n_dropped, setting
+
+
+# -- ntfy push: body lists the series; state recorded only once delivered ---
+
+def _overdue_series(cfg):
+    dates = [date(2024, 1, 1) + timedelta(days=30 * i) for i in range(12)]
+    _write(cfg, [_rec("ecb", DocType.D3, d) for d in dates])
+    return dates[-1] + timedelta(days=200)
+
+
+def _capture_curl(monkeypatch, *, fail: bool):
+    import subprocess
+    import cb_corpus.cadence as cadence_mod
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if fail:
+            raise subprocess.CalledProcessError(7, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(cadence_mod.subprocess, "run", fake_run)
+    monkeypatch.setenv("NTFY_URL", "https://ntfy.invalid/topic")
+    return calls
+
+
+def test_ntfy_body_lists_the_new_overdue_series(tmp_path, monkeypatch, capsys):
+    cfg = _mk_cfg(tmp_path)
+    today = _overdue_series(cfg)
+    calls = _capture_curl(monkeypatch, fail=False)
+
+    run_cadence_watch(cfg, write=True, today=today)
+
+    assert len(calls) == 1
+    body = calls[0][calls[0].index("--data-binary") + 1]
+    assert "NEW OVERDUE ecb D3" in body
+    assert CadenceState(cfg).is_known_overdue("ecb", "D3") is True
+
+
+def test_failed_ntfy_push_leaves_series_unmarked_so_next_run_alerts_again(
+        tmp_path, monkeypatch, capsys):
+    cfg = _mk_cfg(tmp_path)
+    today = _overdue_series(cfg)
+    calls = _capture_curl(monkeypatch, fail=True)
+
+    run_cadence_watch(cfg, write=True, today=today)
+    assert "NTFY FAILED" in capsys.readouterr().err
+    assert CadenceState(cfg).is_known_overdue("ecb", "D3") is False
+
+    # next run: the push works this time -> the series is alerted again
+    calls2 = _capture_curl(monkeypatch, fail=False)
+    run_cadence_watch(cfg, write=True, today=today)
+    err = capsys.readouterr().err
+    assert "NEW OVERDUE ecb D3" in err
+    assert "(1 new)" in err
+    assert len(calls2) == 1
+    assert CadenceState(cfg).is_known_overdue("ecb", "D3") is True
+
+    # and a third run does not re-alert (no periodic re-alert)
+    calls3 = _capture_curl(monkeypatch, fail=False)
+    run_cadence_watch(cfg, write=True, today=today)
+    assert calls3 == []
