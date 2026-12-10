@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from datetime import date
 from pathlib import Path
 
@@ -358,3 +359,86 @@ def test_cli_bis_bridge_is_a_reporting_command(tmp_path, monkeypatch):
     assert seen["banks"] == {"gb"}
     row = json.loads((tmp_path / "runs.jsonl").read_text().splitlines()[-1])
     assert row["command"] == "bis-bridge"
+
+
+# -- twin Drupal pages (one speech, two /speeches/ nodes) ---------------------------
+# Real case 2026-12-10: r260701e (cn, Zhu Hexin) 301s to
+# /speeches/20260701-new-landscape-..., and BIS also serves
+# /speeches/20260617-new-landscape-... for the same speech (8 such pairs
+# dated 2026-06+ in the sitemap). The redirect cannot see the second node.
+
+AU_TWIN = S + "20260722-additional-monetary-policy-tools-reflections-and-new-framework"
+
+
+def _no_pdf_anchor(name):
+    """The real page links its own <page>.pdf; a twin node links ITS own."""
+    html = (FIX / name).read_text()
+    return re.sub(r'<a\s[^>]*\.pdf".*?</a>', "", html, flags=re.S)
+
+
+def _twin_site(extra_locs, extra_pages):
+    pages = _site_pages()
+    page = pages["https://www.bis.org/sitemap.xml"]
+    blocks = "".join(f"<url><loc>{u}</loc></url>" for u in extra_locs)
+    pages["https://www.bis.org/sitemap.xml"] = page.replace("</urlset>", blocks + "</urlset>")
+    pages.update(extra_pages)
+    return pages
+
+
+def _run_pages(tmp_path, monkeypatch, pages, dry_run):
+    calls: list[str] = []
+
+    def get_text(self, url):
+        calls.append(url)
+        if url not in pages:
+            raise AssertionError(f"unexpected url {url}")
+        return pages[url]
+    hf = HeadFetcher(HEADS)
+    monkeypatch.setattr(Fetcher, "get_text", get_text)
+    monkeypatch.setattr(Fetcher, "head", lambda self, url, allow_redirects=True:
+                        hf.head(url, allow_redirects=allow_redirects))
+    monkeypatch.setattr(Fetcher, "get_bytes", lambda self, url: (
+        pdf_body(f"%PDF-1.4 {url}".encode()), "application/pdf"))
+    report = RunReport("central-bank-corpus", "bis-sitemap")
+    counts = pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=dry_run,
+                                      config=Config(data_dir=tmp_path, html_to_pdf=False),
+                                      report=report, today=date(2026, 12, 10))
+    return counts, report, calls
+
+
+def test_twin_page_of_a_bridged_legacy_speech_is_skipped_and_stamped(tmp_path, monkeypatch):
+    _storage(tmp_path)
+    pages = _twin_site([AU_TWIN], {AU_TWIN: _no_pdf_anchor("detail_20260730.html")})
+    counts, report, calls = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
+    assert counts.get("saved") == 2                       # my + ca, not the twin
+    stats = report.source("bis-sitemap")
+    assert stats.skipped.get("twin_page") == 1
+    cfg = Config(data_dir=tmp_path)
+    assert _row(cfg, LEGACY[0].doc_id)["alt_source_urls"] == [AU_NEW, AU_TWIN]
+    # next night: the twin is known before its detail fetch
+    _, report2, calls2 = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
+    assert AU_TWIN not in calls2
+    assert report2.source("bis-sitemap").skipped.get("twin_page") is None
+
+
+def test_twin_rule_in_dry_run_and_among_new_speeches(tmp_path, monkeypatch):
+    _storage(tmp_path)
+    detail_my = _no_pdf_anchor("detail_20261208.html")
+    my_twin = S + "20261120-expanding-opportunity-through-islamic-finance"
+    detail_au = _no_pdf_anchor("detail_20260730.html")
+    pages = _twin_site([AU_TWIN, my_twin], {AU_TWIN: detail_au, my_twin: detail_my})
+    counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=True)
+    assert counts.get("dry-run") == 2                     # my (once) + ca
+    assert report.source("bis-sitemap").skipped.get("twin_page") == 2
+
+
+def test_same_tail_other_bank_or_far_apart_is_not_a_twin(tmp_path, monkeypatch):
+    _storage(tmp_path)
+    detail_au = _no_pdf_anchor("detail_20260730.html")
+    other_bank = S + "20260725-additional-monetary-policy-tools-reflections-and-new-framework"
+    far = S + "20261120-additional-monetary-policy-tools-reflections-and-new-framework"
+    ca_like = detail_au.replace("Reserve Bank of Australia", "Bank of Canada")
+    pages = _twin_site([other_bank, far], {other_bank: ca_like, far: detail_au})
+    counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=True)
+    assert counts.get("dry-run") == 4                     # my, ca, other_bank, far
+    assert report.source("bis-sitemap").skipped.get("twin_page") is None

@@ -206,6 +206,14 @@ class Config:
     # working day, so a month of silence means the layout changed again.
     # Judged on the whole sitemap, not on the run's window.
     bis_fresh_days: int = 30
+    # BIS sometimes serves ONE speech under two /speeches/ nodes (e.g.
+    # 20260617-new-landscape-... and 20260701-new-landscape-..., 8 pairs
+    # dated 2026-06+ on 2026-12-10); a legacy redirect points at one only.
+    # A speech page is a twin -- skipped, and stamped on the owner row's
+    # alt_source_urls when writing -- when a known speech of the SAME bank
+    # has the same slug after the date and a slug date at most this many
+    # days away.
+    bis_twin_days: int = 60
     # `bis-bridge --write` persists its stamps every N rows, so a stopped
     # run loses at most N requests (it is resumable: bridged rows are skipped).
     bis_bridge_flush_every: int = 500
@@ -257,9 +265,10 @@ class Config:
         if not isinstance(self.bis_drupal_floor, date):
             raise ValueError(
                 f"Config.bis_drupal_floor must be a date, got {self.bis_drupal_floor!r}")
-        for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every"):
+        for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every",
+                     "bis_twin_days"):
             v = getattr(self, name)
-            low = 0 if name == "bis_bridge_margin_days" else 1
+            low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days") else 1
             if isinstance(v, bool) or not isinstance(v, int) or v < low:
                 raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
 

@@ -28,13 +28,45 @@ from datetime import date
 from typing import Iterable, Iterator, Optional
 from urllib.parse import urljoin
 
-from .sources.bis_speeches import speech_slug_date
+from .sources.bis_speeches import speech_slug_date, speech_slug_tail
 from .storage import Storage, normalize_url
 
 #: The detail page of a legacy C1 row (the URL the bridge asks BIS about).
 LEGACY_SOURCE_RE = re.compile(r"^https?://www\.bis\.org/review/r\d{6}[a-z]?\.htm$", re.I)
 _REDIRECTS = (301, 302, 303, 307, 308)
 STATUSES = ("resolved", "already_bridged", "not_found", "other_status", "errors")
+
+
+class TwinIndex:
+    """Known Drupal speech pages by (bank, slug tail) -> [(slug date, owner)].
+
+    `owner` is the doc_id of the row that holds the page (as `source_url`
+    or in `alt_source_urls`). Used by bis-sitemap to recognise a second
+    /speeches/ node of a speech it already has (Config.bis_twin_days)."""
+
+    def __init__(self, span_days: int):
+        self.span = span_days
+        self._by: dict[tuple[str, str], list[tuple[date, str]]] = {}
+
+    def add(self, bank: str, url: str, doc_id: str) -> None:
+        tail, d = speech_slug_tail(url), speech_slug_date(url)
+        if tail and d:
+            self._by.setdefault((bank, tail), []).append((d, doc_id))
+
+    def add_rows(self, rows: Iterable[dict]) -> None:
+        for row in rows:
+            if row.get("doc_type") != "C1":
+                continue
+            for u in [row.get("source_url") or "", *(row.get("alt_source_urls") or [])]:
+                if "/speeches/" in u:
+                    self.add(row.get("source_code", ""), u, row["doc_id"])
+
+    def owner(self, bank: str, url: str) -> Optional[str]:
+        tail, d = speech_slug_tail(url), speech_slug_date(url)
+        if not tail or not d:
+            return None
+        return next((o for od, o in self._by.get((bank, tail), [])
+                     if abs((od - d).days) <= self.span), None)
 
 
 def is_bridged(row: dict) -> bool:
@@ -111,6 +143,8 @@ class BridgeResult:
     #: new URLs learnt this run (normalised), stamped or not (dry-run)
     detail_urls: set[str] = field(default_factory=set)
     pdf_urls: set[str] = field(default_factory=set)
+    #: (doc_id, bank, new detail URL) of every row resolved this run
+    resolved_rows: list[tuple[str, str, str]] = field(default_factory=list)
     #: newest date among the rows examined (the overlap guard's anchor)
     max_legacy_date: Optional[date] = None
 
@@ -134,6 +168,7 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
             res.counts["resolved"] += 1
             res.detail_urls.add(normalize_url(detail))
             res.pdf_urls.add(normalize_url(detail + ".pdf"))
+            res.resolved_rows.append((row["doc_id"], row.get("source_code", ""), detail))
             stamps[row["doc_id"]] = [detail + ".pdf"]
             sources[row["doc_id"]] = [detail]
             if len(stamps) >= flush_every:

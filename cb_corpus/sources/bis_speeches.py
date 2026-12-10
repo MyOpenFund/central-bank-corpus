@@ -177,6 +177,13 @@ def parse_sitemap_xml(xml: str) -> tuple[list[str], list[str]]:
     return children, locs
 
 
+def speech_slug_tail(url: str) -> Optional[str]:
+    """The slug after the date of a dated English speech page, else None
+    (`/speeches/20260701-new-landscape-x` -> `new-landscape-x`)."""
+    m = SPEECH_PAGE_RE.match(url)
+    return url.rsplit("/", 1)[1][9:] if m else None
+
+
 def speech_slug_date(url: str) -> Optional[date]:
     """The YYYYMMDD date of a dated English speech page, else None."""
     m = SPEECH_PAGE_RE.match(url)
@@ -306,6 +313,7 @@ class BISSpeechIndex:
                  skip_source_url: Optional[Callable[[str], bool]] = None,
                  skip_before: Optional[date] = None,
                  today: Optional[date] = None,
+                 twin_of: Optional[Callable[[str, str], Optional[str]]] = None,
                  ) -> Iterator[DocRecord]:
         """Yield C1 DocRecords by walking the Drupal sitemap.
 
@@ -317,6 +325,10 @@ class BISSpeechIndex:
         entries per slug year (smoke tests). `skip_url(pdf_url)` and
         `skip_source_url(detail_url)` short-circuit BEFORE the detail fetch
         (known speeches, incl. bridged legacy rows). `today` is for tests.
+        `twin_of(bank_code, detail_url)` names the known speech a page is a
+        twin of (Config.bis_twin_days), or None; twins are skipped and
+        counted under `twin_page`, as are twins among this walk's own
+        records (same bank, same slug tail, slug dates that close).
 
         With `stats`, failures are isolated and recorded: a dead index or
         sitemap page and the fail-loud conditions (no page reached, 0 speech
@@ -344,6 +356,8 @@ class BISSpeechIndex:
         if skip_before and skip_before > lo:
             lo = skip_before
         per_year: dict[int, int] = {}
+        emitted: dict[tuple[str, str], list[tuple[date, str]]] = {}
+        twin_span = cfg.bis_twin_days
         for detail_url, slug_date in dated:
             if slug_date < lo or (until and slug_date > until):
                 continue
@@ -374,6 +388,16 @@ class BISSpeechIndex:
                 continue
             if only_banks and bank.code not in only_banks:
                 continue
+            tail = speech_slug_tail(detail_url) or detail_url
+            owner = twin_of(bank.code, detail_url) if twin_of is not None else None
+            if owner is None:
+                owner = next((u for d, u in emitted.get((bank.code, tail), [])
+                              if abs((d - slug_date).days) <= twin_span), None)
+            if owner is not None:
+                if stats is not None:
+                    stats.record_skip("twin_page", f"{detail_url} ~ {owner}")
+                continue
+            emitted.setdefault((bank.code, tail), []).append((slug_date, detail_url))
             title = f"{meta.author}: {meta.title}" if meta.author and meta.title \
                 else (meta.title or detail_url)
             yield DocRecord(

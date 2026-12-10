@@ -9,7 +9,7 @@ from typing import Iterable, Iterator, Optional
 
 from .adapters.base import get_adapter
 from .banks import BIS_63
-from .bis_bridge import STATUSES as BRIDGE_STATUSES, bridge, legacy_rows
+from .bis_bridge import STATUSES as BRIDGE_STATUSES, TwinIndex, bridge, legacy_rows
 from .config import Config
 from .http import Fetcher
 from .models import DocRecord, compute_doc_id
@@ -205,13 +205,30 @@ def run_bis_sitemap(since: Optional[date] = None,
     def skip_source_url(u: str) -> bool:
         return storage.is_known_source_url(u) or normalize_url(u) in res.detail_urls
 
+    # Twin pages (one speech, two /speeches/ nodes): known pages by bank and
+    # slug tail, from the manifest and this run's bridge; a twin found is
+    # stamped on its owner row (writing runs) so it is known next night.
+    twins = TwinIndex(cfg.bis_twin_days)
+    twins.add_rows(storage.iter_manifest())
+    for doc_id, bank, detail in res.resolved_rows:
+        twins.add(bank, detail, doc_id)
+    twin_stamps: dict[str, list[str]] = {}
+
+    def twin_of(bank: str, detail_url: str) -> Optional[str]:
+        owner = twins.owner(bank, detail_url)
+        if owner is not None:
+            twin_stamps.setdefault(owner, []).append(detail_url)
+        return owner
+
     recs: Iterator[DocRecord] = bis.discover(
         since=since, until=until, only_banks=only_banks,
         max_per_year=max_per_year,
         skip_url=skip_url, skip_source_url=skip_source_url,
-        skip_before=skip_before, stats=stats, today=today,
+        skip_before=skip_before, stats=stats, today=today, twin_of=twin_of,
     )
     counts = storage.save_many(recs, dry_run=dry_run, label="bis-sitemap")
+    if twin_stamps and not dry_run:
+        storage.stamp_alt_urls({}, twin_stamps)
     if stats is not None: stats.record_saved_counts(counts)
     return counts
 
