@@ -228,6 +228,9 @@ grep -q "PYARGS:-m cb_corpus repec --download" "$PY_LOG" \
 grep -q "PYARGS:-m cb_corpus discover --banks us" "$PY_LOG" \
   || fail "native discover must still run after a degraded bis-sitemap phase"
 grep -q "FAILED \[sync\] rc=3" "$D/reports/last_run_status" || fail "degraded-catalog status != rc=3"
+grep -q "\[sync\] bis-sitemap DEGRADED" "$D/reports/nas_runs.log" || fail "degraded bis-sitemap not logged DEGRADED"
+grep -q "\[sync\] catalogs DEGRADED" "$D/reports/nas_runs.log" || fail "degraded catalogs not logged DEGRADED"
+! grep -q "bis-sitemap OK\|catalogs OK" "$D/reports/nas_runs.log" || fail "degraded catalog phase logged OK"
 unset PY_DEGRADE_MATCH DISCOVER_BANKS
 
 # T7c — a degraded (rc=3) repec phase must not abort native discover either.
@@ -236,7 +239,17 @@ set +e; /app/deploy/run-job.sh sync; rc=$?; set -e
 [ "$rc" = "3" ] || fail "degraded repec phase must still exit 3 overall (rc=$rc)"
 grep -q "PYARGS:-m cb_corpus discover --banks us" "$PY_LOG" \
   || fail "native discover must still run after a degraded repec phase"
+grep -q "\[sync\] bis-sitemap OK" "$D/reports/nas_runs.log" || fail "clean bis-sitemap must still log OK"
+grep -q "\[sync\] catalogs DEGRADED" "$D/reports/nas_runs.log" || fail "degraded repec: catalogs not logged DEGRADED"
 unset PY_DEGRADE_MATCH DISCOVER_BANKS
+
+# T7d — windowed sync: a degraded bis-sitemap is logged DEGRADED there too.
+newdir; export DISCOVER_BANKS="us" PY_DEGRADE_MATCH="bis-sitemap" SYNC_WINDOW_DAYS=30
+set +e; /app/deploy/run-job.sh sync; rc=$?; set -e
+[ "$rc" = "3" ] || fail "windowed degraded bis-sitemap must exit 3 (rc=$rc)"
+grep -q "\[sync\] bis-sitemap DEGRADED" "$D/reports/nas_runs.log" || fail "windowed degraded bis-sitemap not logged DEGRADED"
+grep -q "\[sync\] catalogs DEGRADED" "$D/reports/nas_runs.log" || fail "windowed degraded catalogs not logged DEGRADED"
+unset PY_DEGRADE_MATCH DISCOVER_BANKS SYNC_WINDOW_DAYS
 
 # T8 — all native banks failed: FAILED, non-zero exit.
 newdir; export DISCOVER_BANKS="aa,bb" PY_FAIL_MATCH="cb_corpus discover"

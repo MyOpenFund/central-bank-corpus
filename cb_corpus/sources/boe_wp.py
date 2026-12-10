@@ -104,7 +104,10 @@ def discover_boe_wp(fetcher: Fetcher, since: Optional[date] = None,
         d, title, pdf = got
         prec = "day" if d else "year"
         d = d or d_year                      # d_year is date(y, 1, 1) -> year precision
-        if since and d and d < since:
+        # A year fallback (1 January) is not a real day: comparing it to
+        # `since` would drop the paper in every windowed run. The sitemap walk
+        # already bounds it to the window's years.
+        if since and prec == "day" and d < since:
             continue
         yield DocRecord(
             bank_code="gb", doc_type=DocType.D1, title=title,

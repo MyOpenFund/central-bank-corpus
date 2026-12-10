@@ -235,7 +235,8 @@ year leaves `local_path` under the old year folder (`data/raw/<bank>/<type>/<old
    - `gb A3` and `gb E1` get real intervals, about 46 and 92 days instead of 366 (every row
      used to sit on 1 January). No alert.
    - **One new series is reported overdue: `jp A3`** (`NEW OVERDUE jp A3` in `nas_runs.log`,
-     once). It had too few dated rows to be judged before. It is not a silence: BoJ minutes are
+     once; with `NTFY_URL` set and a failing push it is logged again on every run until a push
+     is delivered). It had too few dated rows to be judged before. It is not a silence: BoJ minutes are
      dated at their meeting and released after the *following* meeting, so the series is
      structurally "late" by one interval and will alert again after each recovery. Either
      leave it (the state file remembers a known-overdue series: one line, once per silence) or

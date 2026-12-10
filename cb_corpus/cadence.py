@@ -385,7 +385,8 @@ class CadenceState:
 
 
 def apply_state(state: CadenceState, entries: Iterable[dict], *,
-                today: Optional[date] = None) -> tuple[int, int, list[str]]:
+                today: Optional[date] = None,
+                record_new: bool = True) -> tuple[int, int, list[str]]:
     """Reconcile freshly computed `entries` against `state`: records newly
     overdue series, releases recovered ones. Returns
     `(overdue_count, new_count, log_lines)`:
@@ -398,6 +399,10 @@ def apply_state(state: CadenceState, entries: Iterable[dict], *,
       - `log_lines`: one loud line per NEW non-muted overdue series, plus
         one release line per series that recovered (muted or not -- a
         recovery is good news either way, harmless to log).
+    With `record_new=False`, a NEW non-muted overdue series is counted and
+    logged but NOT recorded in state: the caller records it (see
+    `pending_new_overdue`) only once its alert was delivered, so a failed
+    push leaves it un-marked and the next run alerts it again.
     Callers are expected to print the summary
     `cadence: N overdue (M new)` themselves and the returned log_lines to
     stderr (CLI concern, kept out of this pure function for testability).
@@ -421,7 +426,8 @@ def apply_state(state: CadenceState, entries: Iterable[dict], *,
         if is_overdue_now:
             overdue_count += 1
             if not was_overdue:
-                state.record_overdue(*key, today=today)
+                if record_new or state.is_muted(*key):
+                    state.record_overdue(*key, today=today)
                 if not state.is_muted(*key):
                     new_count += 1
                     log_lines.append(
@@ -436,6 +442,17 @@ def apply_state(state: CadenceState, entries: Iterable[dict], *,
                 f"(last {entry['last']})"
             )
     return overdue_count, new_count, log_lines
+
+
+def pending_new_overdue(state: CadenceState,
+                        entries: Iterable[dict]) -> list[tuple[str, str]]:
+    """Series currently overdue, not muted and not yet known overdue in
+    `state`: after `apply_state(..., record_new=False)`, exactly the NEW
+    OVERDUE series whose alert is still to be delivered."""
+    return [(e["bank_code"], e["doc_type"]) for e in entries
+            if e["status"] == "overdue"
+            and not state.is_known_overdue(e["bank_code"], e["doc_type"])
+            and not state.is_muted(e["bank_code"], e["doc_type"])]
 
 
 # -- CLI entry point --------------------------------------------------------
@@ -503,19 +520,29 @@ def run_cadence_watch(cfg: Config, *, write: bool = False,
     if write:
         write_cadence_jsonl(cfg, entries)
         state = CadenceState(cfg)
-        overdue_count, new_count, log_lines = apply_state(state, entries, today=today)
+        ntfy_url = os.getenv("NTFY_URL")
+        # With a push channel, a NEW overdue series is recorded in state only
+        # once its push was delivered: a failed push leaves it un-marked so
+        # the next run alerts it again (no periodic re-alert once delivered).
+        overdue_count, new_count, log_lines = apply_state(
+            state, entries, today=today, record_new=not ntfy_url)
         for line in log_lines:
             print(line, file=sys.stderr, flush=True)
         print(f"cadence: {overdue_count} overdue ({new_count} new)",
               file=sys.stderr, flush=True)
-        # Push ntfy notification on NEW overdue series
-        if new_count > 0 and (ntfy_url := os.getenv("NTFY_URL")):
+        if new_count > 0 and ntfy_url:
+            body = "\n".join(l for l in log_lines if "NEW OVERDUE" in l)
             try:
                 subprocess.run(
                     ["curl", "-fsS", "-m", "10", "-H", f"Title: cb_corpus cadence {new_count} new overdue",
-                     "-d", f"{new_count} new overdue series", ntfy_url],
+                     "--data-binary", body, ntfy_url],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=True
                 )
             except Exception:
-                print("cadence: NTFY FAILED (notification not delivered)", file=sys.stderr, flush=True)
+                print("cadence: NTFY FAILED (notification not delivered; "
+                      "series left un-marked, next run alerts again)",
+                      file=sys.stderr, flush=True)
+            else:
+                for key in pending_new_overdue(state, entries):
+                    state.record_overdue(*key, today=today)
     return entries

@@ -192,3 +192,19 @@ def test_discover_since_drops_papers_older_than_the_cutoff(fetcher_factory):
 
     assert not any("/working-paper/1992/" in c for c in f.calls)
     assert recs == []                                   # 18 July 2025 is before the cutoff
+
+
+def test_discover_since_keeps_a_year_fallback_paper_of_the_window_year(fetcher_factory):
+    """A paper page without "Published on" falls back to 1 January of its
+    sitemap year. That placeholder is not a real day, so the `since` cutoff
+    must not drop it: otherwise every windowed run (since = some day after
+    1 January) silently loses such a paper forever. The year bound of the
+    sitemap walk still applies."""
+    f = fetcher_factory({
+        SITEMAP: _read("sitemap_staff_working_paper_truncated.html"),
+        WP_2025: _read("wp_1992_financial_deregulation_synthetic_no_published_date.html"),
+    })
+    recs = list(discover_boe_wp(f, since=date(2025, 8, 1)))
+
+    assert not any("/working-paper/1992/" in c for c in f.calls)
+    assert [(r.date, r.date_precision) for r in recs] == [(date(2025, 1, 1), "year")]
