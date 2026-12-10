@@ -133,7 +133,9 @@ class HeldIndex:
         self.unbridged_days = cfg.bis_unbridged_match_days
         self.held_fallback_days = cfg.bis_held_fallback_days
         self.min_match = cfg.bis_twin_min_match
-        self.describe = describe          # page URL -> normalised description | None
+        # page URL -> ("ok", normalised description) | ("dead", None) for
+        # 404/410 | ("transient", None) for any other failure
+        self.describe = describe
         self._by_bank: dict[str, list[dict]] = {}
         self._by_id: dict[str, dict] = {}
 
@@ -159,7 +161,11 @@ class HeldIndex:
 
     def owner(self, bank: str, day: Optional[date], speaker: str, title: str,
               description: str) -> Optional[tuple[str, str]]:
-        """(doc_id, "twin_page" | "legacy_match" | "held_match") or None."""
+        """(doc_id, kind) or None. kind: "twin_page" (same description as a
+        readable held page), "legacy_match" (legacy row with no page),
+        "held_match" (held page gone, 404/410) or "held_unreadable" (held
+        page failed tonight: the caller defers). A twin is preferred over
+        any fallback, whatever its distance."""
         if day is None:
             return None
         cands = []
@@ -177,20 +183,25 @@ class HeldIndex:
                 if dist <= self.unbridged_days:
                     cands.append((dist, 1, e, None))
         want = norm_description(description)
+        fallback: Optional[tuple[str, str]] = None
         for dist, kind, e, page in sorted(cands, key=lambda c: (c[0], c[1])):
             if kind == 1:
-                return e["doc_id"], "legacy_match"
-            held = self.describe(page)
-            if want and held and held == want:
-                return e["doc_id"], "twin_page"
-            if held is None and dist <= self.held_fallback_days:
-                # The held page cannot be read back (BIS renamed or re-dated
-                # it and the old URL is dead): no description to compare.
-                # Same bank, speaker and title this close is taken as the
-                # held speech -- listed, never stamped, so a wrong call is
-                # not locked in (an HTML speech has no sha256 backstop).
-                return e["doc_id"], "held_match"
-        return None
+                fallback = fallback or (e["doc_id"], "legacy_match")
+                continue
+            status, held = self.describe(page)
+            if status == "ok":
+                if want and held == want:
+                    return e["doc_id"], "twin_page"
+            elif dist <= self.held_fallback_days and fallback is None:
+                # The held page cannot be read back. Gone for good (404/410:
+                # BIS renamed or re-dated it): same bank, speaker and title
+                # this close is taken as the held speech -- listed, never
+                # stamped (an HTML speech has no sha256 backstop). Failing
+                # tonight only: decide next run, never drop a speech on a
+                # transient error.
+                fallback = (e["doc_id"],
+                            "held_match" if status == "dead" else "held_unreadable")
+        return fallback
 
 
 def held_rows(storage: Storage, *, min_date: Optional[date] = None,

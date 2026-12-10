@@ -582,8 +582,10 @@ def test_same_speaker_same_title_other_event_is_not_a_twin(tmp_path, monkeypatch
     assert _row(Config(data_dir=tmp_path), LEGACY[0].doc_id)["alt_urls"] == [AU_NEW + ".pdf"]
 
 
-def test_closest_held_row_wins(tmp_path, monkeypatch):
-    """Second review I1: two held rows qualify; the page goes to the closer one."""
+def test_twin_evidence_wins_over_a_closer_fallback(tmp_path, monkeypatch):
+    """Two held rows qualify: r260715a (no page, 1 day away) and r260701f
+    (bridged page with the SAME description, 14 days away). The description
+    is the stronger evidence (review of #51, 5): twin of r260701f."""
     rows = LEGACY + [_legacy("r260715a", "au", date(2026, 7, 15), LEGACY[0].title)]
     _storage(tmp_path, rows=rows)
     heads = {**HEADS, R + "r260715a.htm": Resp(404)}
@@ -599,8 +601,10 @@ def test_closest_held_row_wins(tmp_path, monkeypatch):
     pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=True,
                              config=Config(data_dir=tmp_path, html_to_pdf=False),
                              report=report, today=date(2026, 12, 10))
-    sample = report.source("bis-sitemap").skip_samples["legacy_match"][0]
-    assert near in sample and rows[-1].doc_id in sample
+    stats = report.source("bis-sitemap")
+    sample = stats.skip_samples["twin_page"][0]
+    assert near in sample and LEGACY[0].doc_id in sample
+    assert stats.skipped.get("legacy_match") is None
 
 
 def test_other_bank_is_not_a_twin(tmp_path, monkeypatch):
@@ -810,9 +814,10 @@ def test_title_match_ignores_slug_case():
 # -- a mass download failure is loud ---------------------------------------------------
 
 @pytest.mark.parametrize("cfg_kw, rc", [
-    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.4}, 3),   # 1 of 2 = 50 %
-    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.5}, 0),   # not MORE than 50 %
-    ({"bis_min_failed": 2, "bis_max_failed_fraction": 0.4}, 0),   # too few to judge
+    # 1 failure over 3 attempts (2 pages examined + 1 failed download) = 33 %
+    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.3}, 3),
+    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.4}, 0),   # not MORE than 40 %
+    ({"bis_min_failed": 2, "bis_max_failed_fraction": 0.3}, 0),   # too few to judge
     ({}, 0),
 ])
 def test_mass_download_failure_degrades_the_run(tmp_path, monkeypatch, cfg_kw, rc):

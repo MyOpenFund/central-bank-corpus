@@ -241,11 +241,13 @@ class Config:
     # `bis-bridge --write` persists its stamps every N rows, so a stopped
     # run loses at most N requests (it is resumable: bridged rows are skipped).
     bis_bridge_flush_every: int = 500
-    # A `bis-sitemap` run whose failed downloads number at least
-    # `bis_min_failed` AND exceed this share of saved + failed ends degraded
-    # (rc 3), even with new documents (pipeline.mass_failure): on 2026-12-10,
-    # 168 of 249 speeches failed and the run read as `ok`. The floor keeps
-    # one dead PDF on a quiet night from alarming.
+    # A `bis-sitemap` run whose failures (failed downloads + speech pages
+    # that could not be fetched or decided) number at least `bis_min_failed`
+    # AND exceed this share of the attempts (pages examined + failed
+    # downloads) ends degraded (rc 3), even with new documents
+    # (pipeline.mass_failure): on 2026-12-10, 168 of 249 speeches failed
+    # and the run read as `ok`. The floor keeps one dead PDF on a quiet
+    # night from alarming.
     bis_max_failed_fraction: float = 0.2
     bis_min_failed: int = 5
     render_blocked_networks: tuple[str, ...] = (

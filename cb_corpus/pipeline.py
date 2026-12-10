@@ -12,7 +12,7 @@ from .banks import BIS_63
 from .bis_bridge import (STATUSES as BRIDGE_STATUSES, HeldIndex, bridge, held_rows,
                          legacy_rows, norm_description)
 from .config import Config
-from .http import Fetcher
+from .http import Fetcher, http_status
 from .models import DocRecord, compute_doc_id
 from .runreport import RunReport
 from .sources.bis_speeches import BISSpeechIndex, parse_detail, parse_detail_meta
@@ -174,7 +174,7 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
                       resolved: Iterable[tuple[str, str]] = ()):
     """`twin_of(bank, detail_url, day, speaker, title, description, pdf_url)` for
     BISSpeechIndex: (owner doc_id, "twin_page" | "legacy_match") when the
-    corpus already holds that speech, else None.
+    corpus already holds that speech, else None (kinds: bis_bridge.HeldIndex.owner).
 
     - bis_bridge.HeldIndex: a held row with the same bank, speaker and
       title and, for a row holding a Drupal page, the same description;
@@ -183,15 +183,16 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
     A "twin_page" hit is remembered in `stamps` (owner doc_id -> [(page
     URL, PDF URL or None)]) when given; a "legacy_match" never is (no description to check).
     """
-    cache: dict[str, Optional[str]] = {}
+    cache: dict[str, tuple[str, Optional[str]]] = {}
 
-    def describe(url: str) -> Optional[str]:
+    def describe(url: str) -> tuple[str, Optional[str]]:
         if url not in cache:
             try:
                 meta = parse_detail_meta(fetcher.get_text(url), url)
-                cache[url] = norm_description(meta.description) or None
-            except Exception:  # noqa: BLE001 - no description = no twin claim
-                cache[url] = None
+                cache[url] = ("ok", norm_description(meta.description))
+            except Exception as exc:  # noqa: BLE001 - classified below
+                cache[url] = ("dead" if http_status(exc) in (404, 410)
+                              else "transient", None)
         return cache[url]
 
     idx = HeldIndex(cfg, describe)
@@ -221,23 +222,25 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
 
 
 def mass_failure(counts: dict[str, int], cfg: Config,
-                 detail_failures: int = 0) -> Optional[str]:
+                 detail_failures: int = 0, examined: int = 0) -> Optional[str]:
     """Why a `bis-sitemap` walk + save batch must not read as a clean run,
     or None.
 
     RunReport.finish ends `ok` as soon as one document is new, whatever
     failed: 168 of 249 speeches failed at rc 0 on 2026-12-10. Failures are
     the downloads that failed (`error`, content refusals included) plus the
-    speech pages that could not be fetched or read (`detail_failures`). At
-    least Config.bis_min_failed failures that are MORE than
-    Config.bis_max_failed_fraction of saved + failed degrade the run."""
-    failed = counts.get("error", 0) + detail_failures
-    tried = failed + counts.get("saved", 0)
+    speech pages that could not be fetched or decided (`detail_failures`);
+    the rate is over the pages examined plus the downloads that failed
+    (each failed download is a second attempt for its page). At least
+    Config.bis_min_failed failures that are MORE than
+    Config.bis_max_failed_fraction of that degrade the run."""
+    downloads = counts.get("error", 0)
+    failed = downloads + detail_failures
+    tried = max(examined + downloads, failed + counts.get("saved", 0))
     if failed >= cfg.bis_min_failed and failed > cfg.bis_max_failed_fraction * tried:
-        return (f"{failed} of {tried} speeches failed ({counts.get('error', 0)} "
-                f"downloads, {detail_failures} pages; > "
-                f"{cfg.bis_max_failed_fraction:.0%}, see download_errors.jsonl "
-                f"and the run's error samples)")
+        return (f"{failed} failures ({downloads} downloads, {detail_failures} pages) "
+                f"over {tried} attempts (> {cfg.bis_max_failed_fraction:.0%}; see "
+                f"download_errors.jsonl and the run's error samples)")
     return None
 
 
@@ -314,7 +317,7 @@ def run_bis_sitemap(since: Optional[date] = None,
             {d: [pdf for _, pdf in hits if pdf] for d, hits in twin_stamps.items()},
             {d: [page for page, _ in hits] for d, hits in twin_stamps.items()})
     if stats is not None: stats.record_saved_counts(counts)
-    failure = mass_failure(counts, cfg, bis.detail_failures)
+    failure = mass_failure(counts, cfg, bis.detail_failures, bis.pages_examined)
     if failure:
         print(f"bis-sitemap: {failure}", file=sys.stderr, flush=True)
         if report is not None:

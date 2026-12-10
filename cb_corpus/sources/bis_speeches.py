@@ -59,6 +59,8 @@ SPEECH_PAGE_RE = re.compile(r"^https://www\.bis\.org/speeches/(\d{8})-[A-Za-z0-9
 # The blocks holding a speech page's action buttons (PDF, share, mail).
 _BLOCKS = ".hero-publication__buttons, .publication-body__buttons"
 _BUTTONS = ".hero-publication__buttons a[href], .publication-body__buttons a[href]"
+_BLOCK_ITEMS = (".hero-publication__buttons a, .hero-publication__buttons button, "
+                ".publication-body__buttons a, .publication-body__buttons button")
 _BIS_HOSTS = ("www.bis.org", "bis.org")
 # A complete sitemap document ends with its closing tag (comments allowed).
 _CLOSED_RE = re.compile(r"</(?:urlset|sitemapindex)>\s*(?:<!--.*?-->\s*)*\Z", re.S)
@@ -218,6 +220,9 @@ class SpeechDetail:
     #: the page holds its PDF button blocks (present even when BIS has no
     #: PDF); False = the markup changed and "no PDF" cannot be trusted
     buttons_found: bool = True
+    #: an element of the button blocks is labelled "PDF..." but yields no
+    #: BIS PDF URL (the button changed shape): "no PDF" cannot be trusted
+    pdf_unreadable: bool = False
 
 
 def _speech_pdfs(soup: BeautifulSoup, detail_url: str) -> list[str]:
@@ -277,6 +282,10 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
         pdf_url=pdfs[0] if pdfs else None,
         pdf_ambiguous=len(pdfs) > 1,
         buttons_found=bool(soup.select(_BLOCKS)),
+        pdf_unreadable=not pdfs and any(
+            (el.get("aria-label") or el.get("title") or el.get_text(" ", strip=True))
+            .strip().lower().startswith("pdf")
+            for el in soup.select(_BLOCK_ITEMS)),
     )
 
 
@@ -286,6 +295,8 @@ class BISSpeechIndex:
     def __init__(self, fetcher: Optional[Fetcher] = None):
         self.fetcher = fetcher or Fetcher()
         self.detail_failures = 0
+        #: speech pages whose detail fetch was attempted in this walk
+        self.pages_examined = 0
 
     def list_years(self) -> list[tuple[int, str]]:
         xml = self.fetcher.get_text(SITEMAP_INDEX)
@@ -371,7 +382,8 @@ class BISSpeechIndex:
         `twin_of(bank_code, detail_url, date, speaker, title, description, pdf_url)`
         returns (owner doc_id, kind) when the corpus already holds that
         speech (pipeline._held_speech_hook), else None; such a page is
-        skipped and counted under `kind` ("twin_page" or "legacy_match").
+        skipped and counted under `kind` ("twin_page", "legacy_match" or
+        "held_match"; "held_unreadable" is a fetch error, decided next run).
         Without the hook, twins between Drupal pages are left to Storage's
         sha256 dedup. A page whose institution maps to no bank is
         counted under `no_bank`. A page with no PDF yields the page itself
@@ -391,6 +403,8 @@ class BISSpeechIndex:
         #: detail pages that failed (fetch or parse) in this walk; they feed
         #: the mass-failure rule of bis-sitemap (pipeline.mass_failure)
         self.detail_failures = 0
+        #: speech pages whose detail fetch was attempted in this walk
+        self.pages_examined = 0
         locs = self._walk_sitemap(stats)
         if locs is None:
             return
@@ -421,6 +435,7 @@ class BISSpeechIndex:
                 if n >= max_per_year:
                     continue
                 per_year[slug_date.year] = n + 1
+            self.pages_examined += 1
             try:
                 html = self.fetcher.get_text(detail_url)
             except Exception as exc:
@@ -430,15 +445,18 @@ class BISSpeechIndex:
                 self.detail_failures += 1
                 continue
             meta = parse_detail_meta(html, detail_url)
-            if not meta.buttons_found:
+            if meta.pdf_url is None and (not meta.buttons_found or meta.pdf_unreadable):
                 # Every speech page holds its PDF button blocks, with or
-                # without a PDF. Without them "no PDF" is unknowable: saving
-                # the page as an HTML speech would be silent and permanent.
-                msg = f"detail {detail_url}: no PDF button block (markup changed?)"
+                # without a PDF, and a PDF button links a BIS .pdf. Otherwise
+                # "no PDF" is unknowable: saving the page as an HTML speech
+                # would be silent and permanent. A truncation: rc 3 every
+                # night until the parser is fixed (the page is not saved).
+                why = ("a PDF button without a BIS PDF URL" if meta.buttons_found
+                       else "no PDF button block")
+                msg = f"detail {detail_url}: {why} (markup changed?)"
                 if stats is None:
                     raise RuntimeError(msg)
-                stats.record_fetch_error(msg)
-                self.detail_failures += 1
+                stats.record_fetch_error(msg, truncated=True)
                 continue
             institution = (_guess_institution(meta.description)
                            or _guess_institution(meta.title))
@@ -456,7 +474,15 @@ class BISSpeechIndex:
                    if twin_of is not None else None)
             if hit is not None:
                 owner, kind = hit
-                if stats is not None:
+                if kind == "held_unreadable":
+                    # a held page that may be this speech failed tonight:
+                    # decide next run rather than save a possible duplicate
+                    if stats is not None:
+                        stats.record_fetch_error(
+                            f"detail {detail_url}: held page of {owner} unreadable "
+                            f"tonight, decided next run")
+                    self.detail_failures += 1
+                elif stats is not None:
                     stats.record_skip(kind, f"{detail_url} ~ {owner}")
                 continue
             if meta.pdf_ambiguous and stats is not None:

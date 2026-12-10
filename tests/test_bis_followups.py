@@ -45,7 +45,7 @@ def test_page_without_button_blocks_is_a_parse_failure_not_an_html_speech():
     recs = list(idx.discover(stats=stats, today=TODAY))
     assert "ca" not in {r.bank_code for r in recs}
     assert any("no PDF button block" in s for s in stats.error_samples)
-    assert idx.detail_failures == 1
+    assert stats.truncated is True              # steady and loud: rc 3 every night
 
 
 @pytest.mark.parametrize("href", [
@@ -105,7 +105,7 @@ def test_renamed_html_speech_with_a_dead_old_page_is_not_saved_twice(tmp_path, m
 
     def get_text(self, url):
         if url == NL:
-            raise RuntimeError("GET failed (HTTP 404)")
+            raise _http_error(404)
         return inner(self, url)
     monkeypatch.setattr(Fetcher, "get_text", get_text)
     _, report = _sitemap_run(tmp_path)
@@ -136,3 +136,110 @@ def test_held_match_needs_the_same_speaker(tmp_path, monkeypatch):
     monkeypatch.setattr(Fetcher, "get_text", get_text)
     _sitemap_run(tmp_path)
     assert len(_rows(tmp_path, "nl")) == 2
+
+
+# -- second review of #51 ---------------------------------------------------------
+
+def _pdf_button(href, label="PDF (5 Pages)", tag="a"):
+    attr = f'href="{href}"' if tag == "a" else ""
+    return DETAIL_CA.replace(
+        '<div class="hero-publication__buttons"></div>',
+        f'<div class="hero-publication__buttons"><{tag} {attr} aria-label="{label}">'
+        f'{label}</{tag}></div>')
+
+
+@pytest.mark.parametrize("html", [
+    _pdf_button("/media/1234/download"),
+    _pdf_button("https://cdn.bis.org/s/x.pdf"),
+    _pdf_button("", tag="button"),
+])
+def test_pdf_labelled_button_without_a_usable_pdf_is_a_parse_failure(html):
+    """Review of #51, 2: a PDF button that changed shape must not leave a
+    silent HTML speech."""
+    assert parse_detail_meta(html, CA).pdf_unreadable is True
+    f = FakeFetcher(_site(**{CA: html}))
+    stats = SourceStats("bis-sitemap")
+    recs = list(BISSpeechIndex(f).discover(stats=stats, today=TODAY))
+    assert "ca" not in {r.bank_code for r in recs}
+    assert stats.truncated is True
+
+
+def test_share_buttons_are_not_pdf_buttons():
+    assert parse_detail_meta(NL_HTML, NL).pdf_unreadable is False
+    assert parse_detail_meta(NL_HTML, NL).pdf_url is None
+
+
+def test_page_pdf_linked_anyway_needs_no_button_block():
+    html = _no_blocks(DETAIL_CA).replace(
+        "</body>", f'<a href="{CA}.pdf">download</a></body>')
+    f = FakeFetcher(_site(**{CA: html}))
+    stats = SourceStats("bis-sitemap")
+    recs = list(BISSpeechIndex(f).discover(stats=stats, today=TODAY))
+    assert [r.document_url for r in recs if r.bank_code == "ca"] == [CA + ".pdf"]
+    assert stats.truncated is False
+
+
+def test_mass_failure_rate_is_over_pages_examined():
+    """Review of #51, 3: 5 failed pages among 60 read fine is not a mass failure."""
+    cfg = Config()
+    assert pipeline.mass_failure({"saved": 2}, cfg, detail_failures=5, examined=65) is None
+    assert pipeline.mass_failure({"saved": 2}, cfg, detail_failures=20, examined=65)
+
+
+def _saved_nl_then(tmp_path, monkeypatch, new_url, html, held_error):
+    _storage(tmp_path)
+    pages = _twin_site([NL], {NL: NL_HTML})
+    _html_site(monkeypatch, pages)
+    _sitemap_run(tmp_path)
+    pages2 = _twin_site([new_url], {new_url: html})
+    pages2.pop(NL, None)
+    _html_site(monkeypatch, pages2)
+    inner = Fetcher.get_text
+
+    def get_text(self, url):
+        if url == NL:
+            raise held_error
+        return inner(self, url)
+    monkeypatch.setattr(Fetcher, "get_text", get_text)
+    return _sitemap_run(tmp_path)
+
+
+def _http_error(code):
+    import requests
+    resp = requests.Response()
+    resp.status_code = code
+    try:
+        raise requests.HTTPError(response=resp)
+    except requests.HTTPError as inner:
+        try:
+            raise RuntimeError(f"GET failed (HTTP {code})") from inner
+        except RuntimeError as exc:
+            return exc
+
+
+def test_transient_held_page_defers_instead_of_dropping(tmp_path, monkeypatch):
+    """Review of #51, 1: a held page failing tonight (503) must not turn a
+    new same-title speech into a held_match; the page is left for the next
+    run, loudly."""
+    renamed = S + "20260902-the-everyday-work-inclusion"
+    _, report = _saved_nl_then(tmp_path, monkeypatch, renamed, NL_HTML, _http_error(503))
+    stats = report.source("bis-sitemap")
+    assert stats.skipped.get("held_match") is None
+    assert any("decided next run" in s for s in stats.error_samples)
+    assert len(_rows(tmp_path, "nl")) == 1
+
+
+def test_dead_held_page_gives_held_match(tmp_path, monkeypatch):
+    renamed = S + "20260902-the-everyday-work-inclusion"
+    _, report = _saved_nl_then(tmp_path, monkeypatch, renamed, NL_HTML, _http_error(404))
+    assert report.source("bis-sitemap").skipped.get("held_match") == 1
+    assert len(_rows(tmp_path, "nl")) == 1
+
+
+@pytest.mark.parametrize("day, rows", [("20261001", 1), ("20261002", 2)])
+def test_held_fallback_window_boundary(tmp_path, monkeypatch, day, rows):
+    """NL is dated 2026-09-01 (slug); 30 days later is still its page, 31 is not."""
+    renamed = S + f"{day}-the-everyday-work-inclusion"
+    html = NL_HTML.replace('content="2026-09-01"', f'content="{day[:4]}-{day[4:6]}-{day[6:]}"')
+    _saved_nl_then(tmp_path, monkeypatch, renamed, html, _http_error(404))
+    assert len(_rows(tmp_path, "nl")) == rows
