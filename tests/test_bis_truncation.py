@@ -1,64 +1,65 @@
+"""BIS discovery isolates fetch failures instead of aborting (Drupal sitemap,
+chantier R13; the yearly-sitemap version of these guarantees until 2026-12)."""
+from datetime import date
+
 from cb_corpus.runreport import SourceStats
 from cb_corpus.sources.bis_speeches import BISSpeechIndex
 
+TODAY = date(2026, 12, 10)
+
 
 class FakeFetcher:
-    """Serves the sitemap index, explodes on one year, serves the other."""
+    """Exact-URL responder: text or an Exception to raise."""
 
     def __init__(self, responses):
-        self.responses = responses  # url substring -> text | Exception
-        self.calls = []  # list of requested URLs
+        self.responses = responses
+        self.calls = []
 
     def get_text(self, url):
         self.calls.append(url)
-        for key, val in self.responses.items():
-            if key in url:
-                if isinstance(val, Exception):
-                    raise val
-                return val
-        raise AssertionError(f"unexpected url {url}")
+        val = self.responses.get(url)
+        if val is None:
+            raise AssertionError(f"unexpected url {url}")
+        if isinstance(val, Exception):
+            raise val
+        return val
 
 
-INDEX_XML = """<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-<sitemap><loc>https://www.bis.org/sitemap_documents_2010.xml</loc></sitemap>
-<sitemap><loc>https://www.bis.org/sitemap_documents_2011.xml</loc></sitemap>
-</sitemapindex>"""
+ROOT = "https://www.bis.org/sitemap.xml"
+P1 = "https://www.bis.org/default/sitemap.xml?page=1"
+P2 = "https://www.bis.org/default/sitemap.xml?page=2"
+INDEX_XML = ('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+             f'<sitemap><loc>{P1}</loc></sitemap><sitemap><loc>{P2}</loc></sitemap>'
+             '</sitemapindex>')
+PAGE2 = ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'
+         'https://www.bis.org/speeches/20261208-x</loc></url></urlset>')
+DETAIL = ('<meta name="citation_title" content="X">'
+          '<meta name="description" content="Speech by Y, Governor of the Bank of England">')
 
-EMPTY_YEAR_XML = """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>"""
 
-
-def test_dead_year_is_isolated_and_recorded():
-    fetcher = FakeFetcher({
-        "sitemapindex": INDEX_XML, "sitemap.xml": INDEX_XML,
-        "documents_2010": ConnectionError("boom 2010"),
-        "documents_2011": EMPTY_YEAR_XML,
-    })
+def test_dead_page_is_isolated_and_recorded():
+    fetcher = FakeFetcher({ROOT: INDEX_XML, P1: ConnectionError("boom page 1"),
+                           P2: PAGE2, "https://www.bis.org/speeches/20261208-x": DETAIL})
     stats = SourceStats("bis-sitemap")
-    recs = list(BISSpeechIndex(fetcher).discover(stats=stats))
-    assert recs == []  # 2011 empty, 2010 dead — but the walk finished
+    recs = list(BISSpeechIndex(fetcher).discover(stats=stats, today=TODAY))
+    assert [r.bank_code for r in recs] == ["gb"]   # page 2 still walked
     assert stats.truncated is True
     assert stats.fetch_errors == 1
-    assert "2010" in stats.error_samples[0]
-    # fix: prove the walk continued past the dead year
-    assert any("documents_2011" in u for u in fetcher.calls), \
-        f"2011 sitemap was not requested. calls: {fetcher.calls}"
-    documents_2010_idx = next(i for i, u in enumerate(fetcher.calls) if "documents_2010" in u)
-    documents_2011_idx = next(i for i, u in enumerate(fetcher.calls) if "documents_2011" in u)
-    assert documents_2010_idx < documents_2011_idx, \
-        f"2010 fetch at index {documents_2010_idx} should come before 2011 at {documents_2011_idx}"
+    assert "page=1" in stats.error_samples[0]
+    assert fetcher.calls.index(P1) < fetcher.calls.index(P2)
 
 
 def test_dead_index_records_truncated_instead_of_raising():
-    fetcher = FakeFetcher({"sitemap": ConnectionError("index down")})
+    fetcher = FakeFetcher({ROOT: ConnectionError("index down")})
     stats = SourceStats("bis-sitemap")
-    assert list(BISSpeechIndex(fetcher).discover(stats=stats)) == []
+    assert list(BISSpeechIndex(fetcher).discover(stats=stats, today=TODAY)) == []
     assert stats.truncated is True
 
 
 def test_without_stats_behavior_is_unchanged():
-    fetcher = FakeFetcher({"sitemap": ConnectionError("index down")})
+    fetcher = FakeFetcher({ROOT: ConnectionError("index down")})
     try:
-        list(BISSpeechIndex(fetcher).discover())
+        list(BISSpeechIndex(fetcher).discover(today=TODAY))
         raised = False
     except ConnectionError:
         raised = True

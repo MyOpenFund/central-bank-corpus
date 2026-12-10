@@ -1,32 +1,43 @@
-"""BIS speech discovery via per-year sitemaps  ->  DocRecord(C1).
+"""BIS speech discovery via the Drupal XML sitemap  ->  DocRecord(C1).
 
-The old BIS listing pages (/list/cbspeeches/) are now a React SPA — they expose
-no data in the static HTML. The yearly XML sitemaps are still public and
-contain every speech URL: `/review/r<YYMMDDx>.pdf` for the PDF and
-`/review/r<YYMMDDx>.htm` for the detail page.
+Since mid-2026 bis.org is a Drupal site (chantier R13). Its sitemap is a
+"Simple XML Sitemap" tree: `/sitemap.xml` (index) -> `/default/sitemap.xml`
+(index of `?page=N`) -> `<urlset>` pages of ~3.5 MB. Speeches live at
+`/speeches/YYYYMMDD-<slug>` (detail page) and `<detail>.pdf` (the PDF).
 
-Strategy:
-  1. Fetch the sitemap index at /sitemap.xml -> list of yearly sitemaps.
-  2. For each target year, fetch sitemap_documents_<YYYY>.xml.
-  3. Filter URLs matching /review/r<YYMMDDx>.pdf  (one DocRecord per speech).
-  4. Derive the date from the URL slug (r<YYMMDD>...).
-  5. Fetch the .htm detail page to extract og:description -> institution name
-     -> bank_code, plus a clean title.
+Strategy (BISSpeechIndex.discover):
+  1. Follow every <sitemapindex> entry down to the <urlset> pages.
+  2. Keep dated English speech pages (`/speeches/YYYYMMDD-<slug>`).
+  3. Window on the slug date, never below Config.bis_drupal_floor.
+  4. Fetch the detail page: citation_* metadata (title, speaker, BIS
+     publication date), description -> institution -> bank_code, PDF link.
 
-`/review/` is NOT in robots.txt's Disallow list, so this path is clean.
-Speeches before ~1996 may not be indexed in sitemaps.
+Identity: the C1 corpus before the move holds `/review/rYYMMDDx.pdf` URLs
+(doc_id = sha1(bank|C1|url)); those rows are bridged to their new URLs by
+cb_corpus/bis_bridge.py so the walker skips them instead of minting a
+second doc_id. Fail loud: an index that reaches no page, a sitemap with no
+speech, or a newest speech older than Config.bis_fresh_days is recorded as
+a truncation (the 2026-08 move went unnoticed for four months at rc 0).
+
+The pre-2026 helpers (parse_sitemap_index, parse_year_sitemap,
+speeches_for_year: yearly `sitemap_documents_YYYY.xml`, now 404) are kept
+for `reindex-from-disk --source bis-sitemap`, which replays legacy URLs.
+
+robots.txt disallows neither `/speeches/` nor the sitemap. Requests carry
+the honest crawler User-Agent and go through the Fetcher's per-host throttle.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Callable, Iterator, Optional
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
 from ..banks import bank_for_bis_institution
+from ..config import Config
 from ..http import Fetcher
 from ..models import DocRecord
 from ..runreport import SourceStats
@@ -37,6 +48,12 @@ SITEMAP_INDEX = BIS_BASE + "/sitemap.xml"
 
 _YEAR_SITEMAP_RE = re.compile(r"sitemap_documents_(\d{4})\.xml$")
 _REVIEW_PDF_RE = re.compile(r"^https?://[^/]+/review/r(\d{6})[a-z]?\.pdf$", re.I)
+# A dated English speech page on the Drupal site. Language variants
+# (/fr/speeches/, /es/...) and listing pages (/speeches/central-bank) do not
+# match; neither does any query string.
+SPEECH_PAGE_RE = re.compile(r"^https://www\.bis\.org/speeches/(\d{8})-[a-z0-9-]+$")
+# Sitemap index depth cap (root -> default -> pages is 2 today).
+_MAX_SITEMAP_DEPTH = 3
 
 
 @dataclass
@@ -141,8 +158,85 @@ def parse_detail(html: str) -> tuple[str, str]:
     return title, desc
 
 
+def parse_sitemap_xml(xml: str) -> tuple[list[str], list[str]]:
+    """Split one sitemap document into (child sitemap URLs, page URLs).
+
+    A <sitemapindex> yields children only, a <urlset> page URLs only; any
+    other document yields ([], [])."""
+    soup = BeautifulSoup(xml, "xml")
+    children: list[str] = []
+    locs: list[str] = []
+    for sm in soup.find_all("sitemap"):
+        loc = sm.find("loc")
+        if loc is not None and loc.get_text(strip=True):
+            children.append(loc.get_text(strip=True))
+    for u in soup.find_all("url"):
+        loc = u.find("loc")
+        if loc is not None and loc.get_text(strip=True):
+            locs.append(loc.get_text(strip=True))
+    return children, locs
+
+
+def speech_slug_date(url: str) -> Optional[date]:
+    """The YYYYMMDD date of a dated English speech page, else None."""
+    m = SPEECH_PAGE_RE.match(url)
+    if not m:
+        return None
+    raw = m.group(1)
+    try:
+        return date(int(raw[:4]), int(raw[4:6]), int(raw[6:8]))
+    except ValueError:
+        return None
+
+
+@dataclass
+class SpeechDetail:
+    title: str
+    author: str
+    publication_date: Optional[date]
+    description: str
+    pdf_url: str
+
+
+def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
+    """Metadata of a Drupal speech page (`/speeches/YYYYMMDD-<slug>`).
+
+    citation_title / citation_author / citation_publication_date (BIS's
+    publication date, = the slug date on the pages seen 2026-12-10), the
+    description (og:description: "Speech by Mr X, Governor of the Bank of
+    Y, at ...") and the PDF: the page's link to `<detail>.pdf`, else that
+    URL by construction (the rule every page checked follows)."""
+    soup = BeautifulSoup(html, "lxml")
+    meta: dict[str, str] = {}
+    for m in soup.find_all("meta"):
+        key = (m.get("name") or m.get("property") or "").lower()
+        if key and key not in meta:
+            meta[key] = (m.get("content") or "").strip()
+    pub: Optional[date] = None
+    raw = meta.get("citation_publication_date", "")
+    try:
+        pub = date.fromisoformat(raw[:10]) if raw else None
+    except ValueError:
+        pub = None
+    pdf = detail_url + ".pdf"
+    for a in soup.find_all("a", href=True):
+        href = urljoin(detail_url, a["href"]).split("?", 1)[0]
+        if "/speeches/" in href and href.lower().endswith(".pdf"):
+            pdf = href
+            break
+    title = meta.get("citation_title") or meta.get("og:title", "")
+    title = re.sub(r"\s*\|\s*Bank for International Settlements$", "", title)
+    return SpeechDetail(
+        title=title,
+        author=meta.get("citation_author", ""),
+        publication_date=pub,
+        description=meta.get("description") or meta.get("og:description", ""),
+        pdf_url=pdf,
+    )
+
+
 class BISSpeechIndex:
-    """Discover C1 speeches from BIS's yearly XML sitemaps."""
+    """Discover C1 speeches from BIS's Drupal XML sitemap."""
 
     def __init__(self, fetcher: Optional[Fetcher] = None):
         self.fetcher = fetcher or Fetcher()
@@ -157,83 +251,142 @@ class BISSpeechIndex:
         xml = self.fetcher.get_text(url)
         return parse_year_sitemap(xml)
 
+    def _walk_sitemap(self, stats: Optional[SourceStats]) -> Optional[list[str]]:
+        """Every page URL of the sitemap tree, following <sitemapindex>
+        entries breadth-first (each URL fetched once, depth-capped).
+
+        A dead root returns None (truncated, or raises without `stats`); a
+        dead or cut child page is recorded as truncated and skipped."""
+        seen: set[str] = set()
+        locs: list[str] = []
+        level = [SITEMAP_INDEX]
+        pages = 0
+        for depth in range(_MAX_SITEMAP_DEPTH + 1):
+            nxt: list[str] = []
+            for url in level:
+                if url in seen:
+                    continue
+                seen.add(url)
+                try:
+                    xml = self.fetcher.get_text(url)
+                except Exception as exc:
+                    if stats is None:
+                        raise
+                    label = "sitemap index" if url == SITEMAP_INDEX else f"sitemap {url}"
+                    stats.record_fetch_error(f"{label}: {exc}", truncated=True)
+                    if url == SITEMAP_INDEX:
+                        return None
+                    continue
+                children, page_locs = parse_sitemap_xml(xml)
+                if depth < _MAX_SITEMAP_DEPTH:
+                    nxt.extend(children)
+                if "<urlset" in xml:
+                    pages += 1
+                locs.extend(page_locs)
+            level = nxt
+            if not level:
+                break
+        if pages == 0:
+            self._fail(stats, "BIS sitemap: no sitemap page reached from "
+                              f"{SITEMAP_INDEX} (layout changed?)")
+        return locs
+
+    @staticmethod
+    def _fail(stats: Optional[SourceStats], msg: str) -> None:
+        if stats is None:
+            raise RuntimeError(msg)
+        stats.record_fetch_error(msg, truncated=True)
+
     def discover(self, since: Optional[date] = None,
                  until: Optional[date] = None,
                  only_banks: Optional[set[str]] = None,
                  max_per_year: Optional[int] = None,
                  skip_url: Optional[Callable[[str], bool]] = None,
                  stats: Optional[SourceStats] = None,
+                 skip_source_url: Optional[Callable[[str], bool]] = None,
+                 skip_before: Optional[date] = None,
+                 today: Optional[date] = None,
                  ) -> Iterator[DocRecord]:
-        """Yield C1 DocRecords by walking yearly sitemaps.
+        """Yield C1 DocRecords by walking the Drupal sitemap.
 
-        `since`/`until` bound by document date. `only_banks` restricts to the
-        given bank_code set (still requires the detail-page fetch to know).
-        `max_per_year` caps work per year (useful for smoke tests).
-        `skip_url(url)` short-circuits BEFORE the per-speech detail fetch — used
-        by the pipeline to skip speeches already in the manifest, so re-runs
-        don't waste 30k HTML fetches.
+        `since`/`until` bound the slug date; `since` never goes below
+        Config.bis_drupal_floor (older speeches belong to legacy /review/
+        rows). `skip_before` (the bridge's overlap guard) drops every speech
+        dated before it. `only_banks` restricts to the given bank_code set
+        (still requires the detail-page fetch to know). `max_per_year` caps
+        entries per slug year (smoke tests). `skip_url(pdf_url)` and
+        `skip_source_url(detail_url)` short-circuit BEFORE the detail fetch
+        (known speeches, incl. bridged legacy rows). `today` is for tests.
 
-        `stats`, when given, isolates fetch failures instead of aborting the
-        whole discovery: a dead sitemap index or a dead per-year sitemap is
-        recorded via `record_fetch_error(..., truncated=True)` and the walk
-        moves on (index failure ends discovery with nothing to walk; a year
-        failure just skips that year and continues with the next one); a dead
-        detail-page fetch is recorded (not truncated) in place of today's bare
-        skip. Without `stats`, all three failure modes raise as before (kept
-        for library / backward-compatible callers).
+        With `stats`, failures are isolated and recorded: a dead index or
+        sitemap page and the fail-loud conditions (no page reached, 0 speech
+        entries, newest speech older than Config.bis_fresh_days) are
+        truncations; a dead detail page is a plain fetch error. Without
+        `stats` they raise (library callers).
         """
-        start_year = since.year if since else 1996
-        end_year = until.year if until else date.today().year
-        try:
-            years = [y for y, _ in self.list_years() if start_year <= y <= end_year]
-        except Exception as exc:
-            if stats is None:
-                raise
-            stats.record_fetch_error(f"sitemap index: {exc}", truncated=True)
+        cfg = getattr(self.fetcher, "cfg", None) or Config()
+        today = today or date.today()
+        locs = self._walk_sitemap(stats)
+        if locs is None:
             return
-        for year in years:
+        dated = [(u, d) for u in dict.fromkeys(locs)
+                 if (d := speech_slug_date(u)) is not None]
+        if not dated:
+            self._fail(stats, "BIS sitemap: 0 speech entries in "
+                              f"{len(locs)} URLs (layout changed?)")
+            return
+        newest = max(d for _, d in dated)
+        if (today - newest).days > cfg.bis_fresh_days:
+            self._fail(stats, f"BIS sitemap: newest speech is {newest.isoformat()} "
+                              f"(> {cfg.bis_fresh_days} d before {today.isoformat()})")
+
+        lo = max(since, cfg.bis_drupal_floor) if since else cfg.bis_drupal_floor
+        if skip_before and skip_before > lo:
+            lo = skip_before
+        per_year: dict[int, int] = {}
+        for detail_url, slug_date in dated:
+            if slug_date < lo or (until and slug_date > until):
+                continue
+            if max_per_year:
+                n = per_year.get(slug_date.year, 0)
+                if n >= max_per_year:
+                    continue
+                per_year[slug_date.year] = n + 1
+            if skip_source_url is not None and skip_source_url(detail_url):
+                continue
+            if skip_url is not None and skip_url(detail_url + ".pdf"):
+                continue
             try:
-                metas = self.speeches_for_year(year)
+                html = self.fetcher.get_text(detail_url)
             except Exception as exc:
                 if stats is None:
                     raise
-                stats.record_fetch_error(f"year {year} sitemap: {exc}", truncated=True)
+                stats.record_fetch_error(f"detail {detail_url}: {exc}")
                 continue
-            if max_per_year:
-                metas = metas[:max_per_year]
-            for meta in metas:
-                if meta.date is None:
-                    continue
-                if since and meta.date < since:
-                    continue
-                if until and meta.date > until:
-                    continue
-                if skip_url is not None and skip_url(meta.document_url):
-                    continue
-                try:
-                    html = self.fetcher.get_text(meta.detail_url)
-                except Exception as exc:
-                    if stats is not None:
-                        stats.record_fetch_error(f"detail {meta.detail_url}: {exc}")
-                    continue
-                title, desc = parse_detail(html)
-                institution = _guess_institution(desc) or _guess_institution(title)
-                bank = bank_for_bis_institution(institution) if institution else None
-                if bank is None:
-                    continue
-                if only_banks and bank.code not in only_banks:
-                    continue
-                yield DocRecord(
-                    bank_code=bank.code,
-                    doc_type=DocType.C1,
-                    title=title or meta.document_url,
-                    document_url=meta.document_url,
-                    source_url=meta.detail_url,
-                    date=meta.date,
-                    provenance="bis_index",
-                    mime_type="application/pdf",
-                    date_precision="day",    # r<YYMMDD> in the BIS review slug
-                )
+            meta = parse_detail_meta(html, detail_url)
+            if meta.pdf_url != detail_url + ".pdf" and skip_url is not None \
+                    and skip_url(meta.pdf_url):
+                continue
+            institution = (_guess_institution(meta.description)
+                           or _guess_institution(meta.title))
+            bank = bank_for_bis_institution(institution) if institution else None
+            if bank is None:
+                continue
+            if only_banks and bank.code not in only_banks:
+                continue
+            title = f"{meta.author}: {meta.title}" if meta.author and meta.title \
+                else (meta.title or detail_url)
+            yield DocRecord(
+                bank_code=bank.code,
+                doc_type=DocType.C1,
+                title=title,
+                document_url=meta.pdf_url,
+                source_url=detail_url,
+                date=meta.publication_date or slug_date,
+                provenance="bis_index",
+                mime_type="application/pdf",
+                date_precision="day",    # BIS publication date (YYYYMMDD slug)
+            )
 
 
 # --- legacy helpers (kept for backward-compatible tests) ----------------

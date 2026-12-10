@@ -265,27 +265,30 @@ def test_ecb_pub_date_from_url_every_branch():
     assert date_from_url("x/no-date-here.pdf", "auto") is None
 
 
-# --- BIS speech index: sitemap index -> year sitemap -> detail -> bank attribution ---
+# --- BIS speech index: Drupal sitemap -> speech page -> bank attribution ---
 def test_bis_speech_index_discovers_and_attributes_bank():
     from cb_corpus.sources.bis_speeches import BISSpeechIndex
+    detail_url = "https://www.bis.org/speeches/20261118-monetary-policy-outlook"
     pages = {
-        "/sitemap.xml":
-            '<sitemapindex><sitemap><loc>'
-            'https://www.bis.org/sitemap_documents_2023.xml</loc></sitemap></sitemapindex>',
-        "sitemap_documents_2023.xml":
-            '<urlset><url><loc>https://www.bis.org/review/r230118a.pdf</loc></url></urlset>',
-        "/review/r230118a.htm":
-            '<meta property="og:title" content="Monetary policy outlook">'
-            '<meta property="og:description" content="Speech by Andrew Bailey, '
+        "20261118-monetary-policy-outlook":
+            '<meta name="citation_title" content="Monetary policy outlook">'
+            '<meta name="citation_author" content="Andrew Bailey">'
+            '<meta name="citation_publication_date" content="2026-11-18">'
+            '<meta name="description" content="Speech by Andrew Bailey, '
             'Governor of the Bank of England, at a conference">',
+        "/sitemap.xml":
+            f'<urlset><url><loc>{detail_url}</loc></url></urlset>',
     }
     idx = BISSpeechIndex(_FakeFetcher(pages))
-    recs = list(idx.discover(since=date(2023, 1, 1), until=date(2023, 12, 31)))
+    recs = list(idx.discover(since=date(2026, 1, 1), until=date(2026, 12, 31),
+                             today=date(2026, 12, 10)))
     assert len(recs) == 1
     assert recs[0].bank_code == "gb" and recs[0].doc_type is DocType.C1
-    assert recs[0].date.isoformat() == "2023-01-18"     # r230118a -> yymmdd
+    assert recs[0].date.isoformat() == "2026-11-18"
+    assert recs[0].title == "Andrew Bailey: Monetary policy outlook"
     # skip_url short-circuits BEFORE the per-speech detail fetch
-    assert list(idx.discover(since=date(2023, 1, 1), skip_url=lambda u: True)) == []
+    assert list(idx.discover(since=date(2026, 1, 1), skip_url=lambda u: True,
+                             today=date(2026, 12, 10))) == []
 
 
 # --- Source abstraction: run_source drives a custom Source + honours html_to_pdf ---

@@ -5,6 +5,7 @@ import ipaddress
 import os
 import sys
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -187,6 +188,27 @@ class Config:
     # Blocks the private network rather than allowlisting domains, which
     # would not scale to crawlers of many sites. CIDR strings; an invalid
     # entry is rejected with a ValueError.
+    # BIS speeches on the 2026 Drupal site (chantier R13). BIS moved every
+    # speech from /review/rYYMMDDx.pdf to /speeches/YYYYMMDD-<slug> and
+    # re-dated many of them (+0 to 29 days). The C1 corpus keeps the old
+    # /review/ URLs (doc_id = sha1(bank|C1|url)), so the Drupal walker
+    # never emits a speech whose slug date is before `bis_drupal_floor`:
+    # older speeches stay owned by their legacy rows, and a `sync full`
+    # (no `since`) cannot mint 17k duplicates. Legacy rows dated on or after
+    # `floor - bis_bridge_margin_days` are "bridged" before the walk (their
+    # old .htm 301s to the new page, which is stamped on the row as
+    # alt_source_urls / alt_urls; see cb_corpus/bis_bridge.py), so a speech
+    # BIS re-dated past the floor is still recognised as known.
+    bis_drupal_floor: date = date(2026, 6, 1)
+    bis_bridge_margin_days: int = 60
+    # The Drupal sitemap's newest dated speech must be at most this many
+    # days old, or the walk records a truncation (rc 3): BIS publishes every
+    # working day, so a month of silence means the layout changed again.
+    # Judged on the whole sitemap, not on the run's window.
+    bis_fresh_days: int = 30
+    # `bis-bridge --write` persists its stamps every N rows, so a stopped
+    # run loses at most N requests (it is resumable: bridged rows are skipped).
+    bis_bridge_flush_every: int = 500
     render_blocked_networks: tuple[str, ...] = (
         "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
         "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4",
@@ -231,6 +253,15 @@ class Config:
                 f"Config.render_blocked_networks: invalid network in "
                 f"{self.render_blocked_networks!r}: {exc}") from None
         self.render_blocked_networks = nets
+
+        if not isinstance(self.bis_drupal_floor, date):
+            raise ValueError(
+                f"Config.bis_drupal_floor must be a date, got {self.bis_drupal_floor!r}")
+        for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every"):
+            v = getattr(self, name)
+            low = 0 if name == "bis_bridge_margin_days" else 1
+            if isinstance(v, bool) or not isinstance(v, int) or v < low:
+                raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
 
         m = self.min_pdf_bytes
         if isinstance(m, bool) or not isinstance(m, int) or m < 0:
