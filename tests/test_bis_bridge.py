@@ -131,9 +131,51 @@ def test_resolve_legacy_statuses():
     assert resolve_legacy(f, R + "a.htm")[:2] == ("resolved", S + "20260101-relative")
     assert resolve_legacy(f, R + "r260815z.htm")[0] == "not_found"
     assert resolve_legacy(f, R + "b.htm")[0] == "other_status"
-    assert resolve_legacy(f, R + "e.htm")[0] == "other_status"
     assert resolve_legacy(f, R + "c.htm")[0] == "error"
     assert resolve_legacy(f, R + "d.htm")[0] == "error"
+    # review finding 2: a 200 is not an answer the bridge understands
+    assert resolve_legacy(f, R + "e.htm")[0] == "error"
+
+
+@pytest.mark.parametrize("code", [403, 408, 429, 400])
+def test_throttled_or_refused_bridge_request_is_an_error(code):
+    """Review finding 2: a 429/403 run used to end rc 0 with nothing bridged."""
+    f = HeadFetcher({R + "x.htm": Resp(code)})
+    assert resolve_legacy(f, R + "x.htm")[0] == "error"
+
+
+@pytest.mark.parametrize("location", [
+    "http://www.bis.org/speeches/20260101-x",
+    "https://bis.org/speeches/20260101-x",
+    "https://WWW.BIS.ORG/speeches/20260101-x",
+    "https://www.bis.org/speeches/20260101-x/",
+    "https://www.bis.org/speeches/20260101-x#top",
+    "https://www.bis.org/speeches/20260101-x?utm=1",
+])
+def test_redirect_spellings_are_normalised(location):
+    f = HeadFetcher({R + "x.htm": Resp(301, location)})
+    assert resolve_legacy(f, R + "x.htm")[:2] == ("resolved", S + "20260101-x")
+
+
+@pytest.mark.parametrize("location", [
+    "https://www.bis.org/speeches/20260101-Odd_Slug",
+    "https://www.bis.org/fr/speeches/20260101-x",
+    "https://www.bis.org/speeches/2026-x",
+])
+def test_redirect_to_an_unreadable_speech_page_is_loud(location):
+    """Review finding 6: a redirect that reaches /speeches/ but does not
+    parse must not pass as a quiet other_status."""
+    f = HeadFetcher({R + "x.htm": Resp(301, location)})
+    assert resolve_legacy(f, R + "x.htm")[0] == "error"
+
+
+def test_is_bridged_needs_the_new_pdf_too():
+    """Review finding 3: a row holding only the page used to count as
+    bridged, so its PDF alt URL was never stamped."""
+    from cb_corpus.bis_bridge import is_bridged
+    assert not is_bridged({"alt_source_urls": [AU_NEW]})
+    assert not is_bridged({"alt_urls": [AU_NEW + ".pdf"]})
+    assert is_bridged({"alt_source_urls": [AU_NEW], "alt_urls": [AU_NEW + ".pdf"]})
 
 
 def test_legacy_rows_filters_c1_review_rows_by_date_and_bank(tmp_path):
@@ -398,8 +440,11 @@ def test_cli_bis_bridge_is_a_reporting_command(tmp_path, monkeypatch):
 # -- twin Drupal pages (one speech, two /speeches/ nodes) ---------------------------
 # Real case 2026-12-10: r260701e (cn, Zhu Hexin) 301s to
 # /speeches/20260701-new-landscape-..., and BIS also serves
-# /speeches/20260617-new-landscape-... for the same speech (8 such pairs
-# dated 2026-06+ in the sitemap). The redirect cannot see the second node.
+# /speeches/20260617-new-landscape-... for the same speech. The two Drupal
+# PDFs are byte-identical (the storage sha256 dedup handles twins between
+# Drupal pages), but not identical to the legacy file (so a twin of a
+# LEGACY row needs a metadata rule: same bank, same speaker, same title,
+# slug date within Config.bis_twin_days of the row's date).
 
 AU_TWIN = S + "20260722-additional-monetary-policy-tools-reflections-and-new-framework"
 
@@ -408,6 +453,13 @@ def _no_pdf_anchor(name):
     """The real page links its own <page>.pdf; a twin node links ITS own."""
     html = (FIX / name).read_text()
     return re.sub(r'<a\s[^>]*\.pdf".*?</a>', "", html, flags=re.S)
+
+
+def _page(author, title, institution):
+    return (f'<meta name="citation_title" content="{title}">'
+            f'<meta name="citation_author" content="{author}">'
+            f'<meta name="description" content="Speech by {author}, Governor '
+            f'of the {institution}, at X">')
 
 
 def _twin_site(extra_locs, extra_pages):
@@ -419,7 +471,7 @@ def _twin_site(extra_locs, extra_pages):
     return pages
 
 
-def _run_pages(tmp_path, monkeypatch, pages, dry_run):
+def _patch(monkeypatch, pages, same_bytes=()):
     calls: list[str] = []
 
     def get_text(self, url):
@@ -427,12 +479,20 @@ def _run_pages(tmp_path, monkeypatch, pages, dry_run):
         if url not in pages:
             raise AssertionError(f"unexpected url {url}")
         return pages[url]
+
+    def get_bytes(self, url):
+        key = "twin" if url in same_bytes else url
+        return pdf_body(f"%PDF-1.4 {key}".encode()), "application/pdf"
     hf = HeadFetcher(HEADS)
     monkeypatch.setattr(Fetcher, "get_text", get_text)
     monkeypatch.setattr(Fetcher, "head", lambda self, url, allow_redirects=True:
                         hf.head(url, allow_redirects=allow_redirects))
-    monkeypatch.setattr(Fetcher, "get_bytes", lambda self, url: (
-        pdf_body(f"%PDF-1.4 {url}".encode()), "application/pdf"))
+    monkeypatch.setattr(Fetcher, "get_bytes", get_bytes)
+    return calls
+
+
+def _run_pages(tmp_path, monkeypatch, pages, dry_run, same_bytes=()):
+    calls = _patch(monkeypatch, pages, same_bytes)
     report = RunReport("central-bank-corpus", "bis-sitemap")
     counts = pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=dry_run,
                                       config=Config(data_dir=tmp_path, html_to_pdf=False),
@@ -440,59 +500,133 @@ def _run_pages(tmp_path, monkeypatch, pages, dry_run):
     return counts, report, calls
 
 
-def test_twin_page_of_a_bridged_legacy_speech_is_skipped_and_stamped(tmp_path, monkeypatch):
+def test_twin_page_of_a_legacy_speech_is_skipped_and_stamped(tmp_path, monkeypatch):
     _storage(tmp_path)
     pages = _twin_site([AU_TWIN], {AU_TWIN: _no_pdf_anchor("detail_20260730.html")})
     counts, report, calls = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
     assert counts.get("saved") == 2                       # my + ca, not the twin
     stats = report.source("bis-sitemap")
     assert stats.skipped.get("twin_page") == 1
-    cfg = Config(data_dir=tmp_path)
-    assert _row(cfg, LEGACY[0].doc_id)["alt_source_urls"] == [AU_NEW, AU_TWIN]
+    row = _row(Config(data_dir=tmp_path), LEGACY[0].doc_id)
+    assert row["alt_source_urls"] == [AU_NEW, AU_TWIN]
+    assert row["alt_urls"] == [AU_NEW + ".pdf", AU_TWIN + ".pdf"]
     # next night: the twin is known before its detail fetch
     _, report2, calls2 = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
     assert AU_TWIN not in calls2
     assert report2.source("bis-sitemap").skipped.get("twin_page") is None
 
 
-def test_twin_rule_in_dry_run_and_among_new_speeches(tmp_path, monkeypatch):
+def test_twins_between_drupal_pages_go_through_the_sha256_dedup(tmp_path, monkeypatch):
+    """Two Drupal nodes of one speech serve the same PDF bytes (checked on
+    the real 20260617/20260701-new-landscape pair): one row, the other
+    URL stamped on it, nothing guessed from metadata."""
     _storage(tmp_path)
-    detail_my = _no_pdf_anchor("detail_20261208.html")
     my_twin = S + "20261120-expanding-opportunity-through-islamic-finance"
-    detail_au = _no_pdf_anchor("detail_20260730.html")
-    pages = _twin_site([AU_TWIN, my_twin], {AU_TWIN: detail_au, my_twin: detail_my})
+    my = S + "20261208-expanding-opportunity-through-islamic-finance"
+    pages = _twin_site([my_twin], {my_twin: _no_pdf_anchor("detail_20261208.html")})
+    counts, _, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=False,
+                              same_bytes={my + ".pdf", my_twin + ".pdf"})
+    assert counts.get("saved") == 2                       # my + ca
+    rows = [r for r in iter_manifest_rows(Config(data_dir=tmp_path))
+            if r["source_code"] == "my"]
+    assert len(rows) == 1 and my_twin + ".pdf" in rows[0]["alt_urls"]
+
+
+def test_same_title_other_speaker_is_not_a_twin(tmp_path, monkeypatch):
+    """Review finding 1: a slug shared by two speakers ("economic-outlook")
+    used to drop the second speech at rc 0."""
+    _storage(tmp_path)
+    waller = S + "20260820-outlook-us-and-alaskan-economies"
+    pages = _twin_site([waller], {waller: _page(
+        "Christopher J Waller", "Outlook for the US and Alaskan economies",
+        "Board of Governors of the Federal Reserve System")})
     counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=True)
-    assert counts.get("dry-run") == 2                     # my (once) + ca
-    assert report.source("bis-sitemap").skipped.get("twin_page") == 2
+    assert counts.get("dry-run") == 3                     # my, ca, waller
+    assert report.source("bis-sitemap").skipped.get("twin_page") is None
 
 
-def test_unbridged_legacy_row_owns_its_drupal_page_by_title(tmp_path, monkeypatch):
+def test_same_speaker_same_title_outside_the_span_is_not_a_twin(tmp_path, monkeypatch):
+    """ECB press conferences: one speaker, one title, every six weeks."""
+    _storage(tmp_path)
+    later = S + "20260910-additional-monetary-policy-tools-reflections-and-new-framework"
+    html = _no_pdf_anchor("detail_20260730.html").replace(
+        'content="2026-07-30"', 'content="2026-09-10"')
+    pages = _twin_site([later], {later: html})
+    counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=True)
+    assert counts.get("dry-run") == 3          # 42 days after the bridged 07-30 page
+    assert report.source("bis-sitemap").skipped.get("twin_page") is None
+
+
+def test_other_bank_is_not_a_twin(tmp_path, monkeypatch):
+    _storage(tmp_path)
+    other = S + "20260705-additional-monetary-policy-tools-reflections-and-new-framework"
+    ca_like = _no_pdf_anchor("detail_20260730.html").replace(
+        "Reserve Bank of Australia", "Bank of Canada")
+    pages = _twin_site([other], {other: ca_like})
+    counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=True)
+    assert counts.get("dry-run") == 3
+    assert report.source("bis-sitemap").skipped.get("twin_page") is None
+
+
+def test_unbridged_legacy_row_owns_its_drupal_page(tmp_path, monkeypatch):
     """r260815z (gb, Bailey, "Growth and regulation") cannot be bridged
     (404 here, a wrong redirect in real life); its Drupal page
     /speeches/20260731-growth-and-regulation must not become a second row."""
     _storage(tmp_path)
     bailey = S + "20260731-growth-and-regulation"
-    detail = ('<meta name="citation_title" content="Growth and regulation">'
-              '<meta name="citation_author" content="Andrew Bailey">'
-              '<meta name="description" content="Speech by Mr Andrew Bailey, Governor '
-              'of the Bank of England, at X">')
-    pages = _twin_site([bailey], {bailey: detail})
+    pages = _twin_site([bailey], {bailey: _page("Andrew Bailey", "Growth and regulation",
+                                                "Bank of England")})
     counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
     assert counts.get("saved") == 2                        # my + ca
     stats = report.source("bis-sitemap")
     assert stats.skipped.get("twin_page") == 1
     assert bailey in stats.skip_samples["twin_page"][0]
     row = _row(Config(data_dir=tmp_path), LEGACY[2].doc_id)
-    assert row["alt_source_urls"] == [bailey]              # known next night
+    assert row["alt_source_urls"] == [bailey]
+    assert row["alt_urls"] == [bailey + ".pdf"]
 
 
-def test_same_tail_other_bank_or_far_apart_is_not_a_twin(tmp_path, monkeypatch):
+def test_a_close_but_different_title_is_not_owned(tmp_path, monkeypatch):
+    """Review finding 4: "The future of money and payments" used to own
+    "future-of-banking" (0.67 of the slug words in the title)."""
     _storage(tmp_path)
-    detail_au = _no_pdf_anchor("detail_20260730.html")
-    other_bank = S + "20260725-additional-monetary-policy-tools-reflections-and-new-framework"
-    far = S + "20261120-additional-monetary-policy-tools-reflections-and-new-framework"
-    ca_like = detail_au.replace("Reserve Bank of Australia", "Bank of Canada")
-    pages = _twin_site([other_bank, far], {other_bank: ca_like, far: detail_au})
+    other = S + "20260820-growth-and-regulation-europe"
+    pages = _twin_site([other], {other: _page("Andrew Bailey",
+                                              "Growth and regulation in Europe",
+                                              "Bank of England")})
     counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=True)
-    assert counts.get("dry-run") == 4                     # my, ca, other_bank, far
+    assert counts.get("dry-run") == 3
     assert report.source("bis-sitemap").skipped.get("twin_page") is None
+
+
+def test_adapter_c1_path_does_not_remint_bridged_or_twin_speeches(tmp_path, monkeypatch):
+    """Review finding 5: a manual `discover --types C1` (no --native-only)
+    after a writing bis-sitemap re-minted the AU twin as a new row."""
+    _storage(tmp_path)
+    pages = _twin_site([AU_TWIN], {AU_TWIN: _no_pdf_anchor("detail_20260730.html")})
+    _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
+    _patch(monkeypatch, pages)
+    import cb_corpus.sources.bis_speeches as bs
+    monkeypatch.setattr(bs, "date", type("D", (date,), {
+        "today": classmethod(lambda cls: date(2026, 12, 10))}))
+    out = pipeline.run(["au"], scope=(DocType.C1,), since=date(2026, 1, 1), dry_run=True,
+                       config=Config(data_dir=tmp_path, html_to_pdf=False))
+    assert out["au"].get("dry-run", 0) == 0
+
+
+def test_adapter_c1_path_catches_a_twin_before_any_bis_sitemap_run(tmp_path, monkeypatch):
+    _storage(tmp_path)
+    near = S + "20260710-additional-monetary-policy-tools-reflections-and-new-framework"
+    html = _no_pdf_anchor("detail_20260730.html").replace(
+        'content="2026-07-30"', 'content="2026-07-10"')
+    pages = _twin_site([near], {near: html})
+    del pages[AU_NEW]           # only a node near the legacy date is listed
+    page = pages["https://www.bis.org/sitemap.xml"]
+    pages["https://www.bis.org/sitemap.xml"] = page.replace(f"<loc>{AU_NEW}</loc>", "")
+    _patch(monkeypatch, pages)
+    import cb_corpus.sources.bis_speeches as bs
+    monkeypatch.setattr(bs, "date", type("D", (date,), {
+        "today": classmethod(lambda cls: date(2026, 12, 10))}))
+    out = pipeline.run(["au"], scope=(DocType.C1,), since=date(2026, 1, 1), dry_run=True,
+                       config=Config(data_dir=tmp_path, html_to_pdf=False))
+    assert out["au"].get("dry-run", 0) == 0

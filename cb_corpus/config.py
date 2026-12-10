@@ -207,13 +207,18 @@ class Config:
     # Judged on the whole sitemap, not on the run's window.
     bis_fresh_days: int = 30
     # BIS sometimes serves ONE speech under two /speeches/ nodes (e.g.
-    # 20260617-new-landscape-... and 20260701-new-landscape-..., 8 pairs
-    # dated 2026-06+ on 2026-12-10); a legacy redirect points at one only.
-    # A speech page is a twin -- skipped, and stamped on the owner row's
-    # alt_source_urls when writing -- when a known speech of the SAME bank
-    # has the same slug after the date and a slug date at most this many
-    # days away.
-    bis_twin_days: int = 60
+    # 20260617- and 20260701-new-landscape-..., 2026-12-10), and some legacy
+    # rows cannot be bridged (redirect gone or to another speech). Twins
+    # between Drupal pages serve byte-identical PDFs: the sha256 dedup keeps
+    # one row. A Drupal page is the speech of a LEGACY row (skipped as
+    # `twin_page`, stamped on that row when writing) only when the bank and
+    # speaker are the same, the titles' content words overlap at least
+    # `bis_twin_min_match` both ways (Jaccard), and its date is at most
+    # `bis_twin_days` from the row's date. 21 d: the real twins seen are
+    # 13-14 d apart; same-speaker same-title series (ECB press
+    # conferences) recur every 6 weeks.
+    bis_twin_days: int = 21
+    bis_twin_min_match: float = 0.8
     # BIS redirects some legacy pages to ANOTHER speech (r260730s, Bailey
     # 2026 -> a 2013 page, seen 2026-12-10). A redirect is only stamped when
     # at least this share of the new page's slug words appear in the legacy
@@ -221,7 +226,8 @@ class Config:
     # and its slug date is within a year of the row's date; else the row is
     # a `mismatch` (listed, not stamped). The same score lets an unbridged
     # legacy row own its Drupal page (twin rule) when the redirect is wrong
-    # or gone.
+    # or gone. (Superseded for ownership by bis_twin_min_match; this score
+    # only validates redirects now.)
     bis_bridge_min_title_match: float = 0.5
     # `bis-bridge --write` persists its stamps every N rows, so a stopped
     # run loses at most N requests (it is resumable: bridged rows are skipped).
@@ -281,10 +287,10 @@ class Config:
             if isinstance(v, bool) or not isinstance(v, int) or v < low:
                 raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
 
-        t = self.bis_bridge_min_title_match
-        if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
-            raise ValueError(
-                f"Config.bis_bridge_min_title_match must be in (0, 1], got {t!r}")
+        for name in ("bis_bridge_min_title_match", "bis_twin_min_match"):
+            t = getattr(self, name)
+            if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
+                raise ValueError(f"Config.{name} must be in (0, 1], got {t!r}")
 
         m = self.min_pdf_bytes
         if isinstance(m, bool) or not isinstance(m, int) or m < 0:

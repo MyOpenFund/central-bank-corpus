@@ -1505,10 +1505,17 @@ def test_pipeline_run_converges_and_records_errors(tmp_path, monkeypatch):
 
     class FakeStorage:
         def __init__(self, *a, **k):
-            pass
+            from cb_corpus.config import Config
+            self.cfg = Config()
 
         def is_known_url(self, url):
             return False
+
+        def is_known_source_url(self, url):
+            return False
+
+        def iter_manifest(self, bank_code=None):
+            return iter(())
 
         def save_many(self, recs, dry_run=False, label=""):
             list(recs)
@@ -1545,10 +1552,17 @@ def test_pipeline_run_retries_through_an_all_bank_crash_round(tmp_path, monkeypa
 
     class FakeStorage:
         def __init__(self, *a, **k):
-            pass
+            from cb_corpus.config import Config
+            self.cfg = Config()
 
         def is_known_url(self, url):
             return False
+
+        def is_known_source_url(self, url):
+            return False
+
+        def iter_manifest(self, bank_code=None):
+            return iter(())
 
         def save_many(self, recs, dry_run=False, label=""):
             list(recs)

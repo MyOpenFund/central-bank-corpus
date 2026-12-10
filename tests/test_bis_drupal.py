@@ -129,6 +129,13 @@ def test_parse_detail_meta_pdf_falls_back_to_detail_plus_pdf():
     assert m.publication_date == date(2026, 12, 3)
 
 
+def test_pdf_is_the_page_own_pdf_even_if_another_speech_pdf_is_linked_first():
+    """Review finding 8: a related speech's PDF listed before the page's own."""
+    html = DETAIL_CA.replace("<body></body>", '<body><a href="/speeches/'
+                             '20261201-other-speech.pdf">related</a></body>')
+    assert parse_detail_meta(html, CA).pdf_url == CA + ".pdf"
+
+
 # -- discovery -----------------------------------------------------------------
 
 def test_walk_follows_index_tree_once_and_builds_records():
@@ -199,6 +206,22 @@ def test_only_banks_and_max_per_year():
     assert len(recs) == 1
 
 
+def test_max_per_year_counts_only_speeches_examined():
+    """Known speeches skipped before the detail fetch do not use the cap."""
+    f = FakeFetcher(_site())
+    recs, _ = _discover(f, max_per_year=1, skip_url=lambda u: u == MY + ".pdf")
+    assert [r.bank_code for r in recs] == ["ca"]
+
+
+def test_speech_of_no_known_bank_is_counted_not_silent():
+    bis_own = _detail("Speech by Mr Pablo Hernandez de Cos, General Manager of the BIS, "
+                      "at X", "Pablo Hernandez de Cos", "BIS speech", "2026-12-03")
+    f = FakeFetcher(_site(**{CA: bis_own}))
+    recs, stats = _discover(f)
+    assert "ca" not in {r.bank_code for r in recs}
+    assert stats.skipped.get("no_bank") == 1 and CA in stats.skip_samples["no_bank"][0]
+
+
 def test_dead_detail_page_is_a_fetch_error_not_truncated():
     f = FakeFetcher(_site(**{CA: RuntimeError("GET failed (HTTP 500)")}))
     recs, stats = _discover(f)
@@ -214,6 +237,18 @@ def test_dead_or_cut_page_is_truncated_and_walk_continues():
     assert stats.truncated is True
     assert any("page=1" in s for s in stats.error_samples)
     assert {r.bank_code for r in recs} == {"my", "ca", "au", "us"}
+
+
+def test_page_cut_without_error_is_truncated():
+    """Review finding 7: a 200 whose body was cut (proxy/CDN) parses to a
+    few URLs and used to pass as a clean page."""
+    cut = PAGE[: PAGE.index(US) + 40]
+    assert "</urlset>" not in cut
+    f = FakeFetcher(_site(**{DEF + "?page=4": cut}))
+    recs, stats = _discover(f)
+    assert stats.truncated is True
+    assert any("page=4" in s and "cut" in s for s in stats.error_samples)
+    assert recs                         # what was parsed is still used
 
 
 def test_dead_index_is_truncated():
@@ -294,5 +329,10 @@ def test_adapter_c1_passes_the_pipeline_skip_hook():
     adapter._bis.discover = fake_discover
     hook = lambda u: True  # noqa: E731
     adapter._skip_known_url = hook
+    src_hook = lambda u: False  # noqa: E731
+    twin_hook = lambda *a: None  # noqa: E731
+    adapter._skip_known_source_url = src_hook
+    adapter._bis_twin_of = twin_hook
     list(adapter.discover(DocType.C1, since=date(2026, 1, 1)))
     assert seen["skip_url"] is hook and seen["only_banks"] == {"gb"}
+    assert seen["skip_source_url"] is src_hook and seen["twin_of"] is twin_hook

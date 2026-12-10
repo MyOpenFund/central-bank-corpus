@@ -28,7 +28,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Iterable, Iterator, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .sources.bis_speeches import speech_slug_date, speech_slug_tail
 from .storage import Storage, normalize_url
@@ -66,58 +66,92 @@ def title_match(speech_url: str, title: str) -> float:
     return len(slug & words) / len(slug)
 
 
-class TwinIndex:
-    """Known Drupal speech pages by (bank, slug tail) -> [(slug date, owner)].
+# Words that carry no identity in a speech title (Drupal slugs drop most
+# of them; legacy titles keep them).
+_STOPWORDS = frozenset(
+    "a an and are as at by for from in into is it its of on or the to with "
+    "about after before between during over under than that this these those "
+    "we our us you your their his her".split())
 
-    `owner` is the doc_id of the row that holds the page (as `source_url`
-    or in `alt_source_urls`). Used by bis-sitemap to recognise a second
-    /speeches/ node of a speech it already has (Config.bis_twin_days)."""
 
-    def __init__(self, span_days: int, min_match: float = 0.5):
+def _content_words(text: str) -> set[str]:
+    return {w for w in _words(text) if len(w) > 1 and w not in _STOPWORDS}
+
+
+def _surname(name: str) -> str:
+    text = html.unescape(name or "")
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return words[-1] if words else ""
+
+
+def same_speech(speaker_a: str, title_a: str, speaker_b: str, title_b: str,
+                min_match: float) -> bool:
+    """Same speaker (surname) and the same title: the content words
+    (stopwords out, accents/entities/apostrophes folded) overlap at least
+    `min_match` in BOTH directions (Jaccard)."""
+    sa, sb = _surname(speaker_a), _surname(speaker_b)
+    if not sa or sa != sb:
+        return False
+    wa, wb = _content_words(title_a), _content_words(title_b)
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / len(wa | wb) >= min_match
+
+
+class LegacyIndex:
+    """Legacy C1 rows by bank, to recognise their speech on a Drupal page
+    the bridge cannot see: a twin node (BIS serves some speeches twice) or
+    the page of a row whose redirect is gone or wrong.
+
+    A page belongs to a legacy row of the same bank when the speaker and
+    the title are the same (`same_speech`, Config.bis_twin_min_match) and
+    its date is within Config.bis_twin_days of the row's date. Twins
+    between Drupal pages need no rule: their PDFs are byte-identical, so
+    Storage's sha256 dedup keeps one row and stamps the other URL."""
+
+    def __init__(self, span_days: int, min_match: float):
         self.span = span_days
         self.min_match = min_match
-        self._by: dict[tuple[str, str], list[tuple[date, str]]] = {}
-        self._legacy: dict[str, list[tuple[date, str, str]]] = {}
-
-    def add_legacy(self, bank: str, day: str, title: str, doc_id: str) -> None:
-        """A legacy row the bridge could not link (404, wrong redirect,
-        error): it owns a Drupal page of the same bank whose slug date is
-        within the span and whose slug words match its title."""
-        try:
-            d = date.fromisoformat((day or "")[:10])
-        except ValueError:
-            return
-        self._legacy.setdefault(bank, []).append((d, title, doc_id))
-
-    def add(self, bank: str, url: str, doc_id: str) -> None:
-        tail, d = speech_slug_tail(url), speech_slug_date(url)
-        if tail and d:
-            self._by.setdefault((bank, tail), []).append((d, doc_id))
+        self._by_bank: dict[str, list[tuple[set, str, str, str]]] = {}
+        self._dates: dict[str, set] = {}
 
     def add_rows(self, rows: Iterable[dict]) -> None:
+        """Index rows by their date AND the slug dates of their bridged
+        Drupal pages (BIS re-dated some speeches by up to a month, and a
+        twin node sits near the NEW date)."""
         for row in rows:
-            if row.get("doc_type") != "C1":
+            dates = {d for d in [_row_date(row)] if d is not None}
+            dates |= {d for u in row.get("alt_source_urls") or []
+                      if (d := speech_slug_date(u)) is not None}
+            speaker, _, title = (row.get("title") or "").partition(": ")
+            if not dates or not title:
                 continue
-            for u in [row.get("source_url") or "", *(row.get("alt_source_urls") or [])]:
-                if "/speeches/" in u:
-                    self.add(row.get("source_code", ""), u, row["doc_id"])
+            self._dates[row["doc_id"]] = dates
+            self._by_bank.setdefault(row.get("source_code", ""), []).append(
+                (dates, speaker, title, row["doc_id"]))
 
-    def owner(self, bank: str, url: str) -> Optional[str]:
-        tail, d = speech_slug_tail(url), speech_slug_date(url)
-        if not tail or not d:
+    def add_page(self, doc_id: str, detail_url: str) -> None:
+        """A Drupal page resolved for `doc_id` in this run (not stamped yet
+        in a dry run): its slug date counts as one of the row's dates."""
+        d = speech_slug_date(detail_url)
+        if d is not None and doc_id in self._dates:
+            self._dates[doc_id].add(d)
+
+    def owner(self, bank: str, day: Optional[date], speaker: str,
+              title: str) -> Optional[str]:
+        if day is None:
             return None
-        owner = next((o for od, o in self._by.get((bank, tail), [])
-                      if abs((od - d).days) <= self.span), None)
-        if owner is None:
-            owner = next((o for od, t, o in self._legacy.get(bank, [])
-                          if abs((od - d).days) <= self.span
-                          and title_match(url, t) >= self.min_match), None)
-        return owner
+        return next((doc_id for dates, sp, t, doc_id in self._by_bank.get(bank, [])
+                     if min(abs((d - day).days) for d in dates) <= self.span
+                     and same_speech(sp, t, speaker, title, self.min_match)), None)
 
 
 def is_bridged(row: dict) -> bool:
-    """True when a Drupal speech page is already stamped on the row."""
-    return any("/speeches/" in (u or "") for u in row.get("alt_source_urls") or [])
+    """True when a Drupal speech page AND its PDF are stamped on the row."""
+    return (any("/speeches/" in (u or "") for u in row.get("alt_source_urls") or [])
+            and any("/speeches/" in (u or "") and (u or "").endswith(".pdf")
+                    for u in row.get("alt_urls") or []))
 
 
 def _row_date(row: dict) -> Optional[date]:
@@ -150,13 +184,28 @@ def legacy_rows(storage: Storage, *, min_date: Optional[date] = None,
             yield row
 
 
+def normalise_location(base: str, location: str) -> str:
+    """A redirect target in the walker's spelling: absolute, https,
+    `www.bis.org`, no query, no fragment, no trailing slash."""
+    parts = urlsplit(urljoin(base, location))
+    host = (parts.hostname or "").lower()
+    if host == "bis.org":
+        host = "www.bis.org"
+    scheme = "https" if host == "www.bis.org" else parts.scheme.lower()
+    path = parts.path.rstrip("/") or "/"
+    return urlunsplit((scheme, host, path, "", ""))
+
+
 def resolve_legacy(fetcher, htm_url: str, retries: int = 1) -> tuple[str, Optional[str], str]:
     """Ask BIS where a legacy page went: (status, new detail URL, info).
 
     status: "resolved" (a redirect to a dated /speeches/ page), "not_found"
-    (404/410), "other_status" (any other answer, incl. a redirect elsewhere)
-    or "error" (5xx, network). An error is retried up to `retries` attempts
-    in all, with backoff 1 s, 2 s, ... (the HEAD itself never retries)."""
+    (404/410), "other_status" (a redirect away from /speeches/), or "error":
+    any other answer -- 5xx, network, 403/408/429 (a throttled or refused
+    run must not pass as clean), a 2xx, or a redirect into /speeches/ that
+    does not parse (BIS changed its URL shape). Errors are retried up to
+    `retries` attempts in all, with backoff 1 s, 2 s, ... (the HEAD itself
+    never retries), except an unparsable /speeches/ redirect."""
     status, info = "error", ""
     for attempt in range(max(1, retries)):
         if attempt:
@@ -168,16 +217,15 @@ def resolve_legacy(fetcher, htm_url: str, retries: int = 1) -> tuple[str, Option
             continue
         code = r.status_code
         if code in _REDIRECTS:
-            loc = urljoin(htm_url, r.headers.get("Location", "")).split("?", 1)[0]
+            loc = normalise_location(htm_url, r.headers.get("Location", ""))
             if speech_slug_date(loc) is not None:
                 return "resolved", loc, str(code)
+            if "/speeches/" in loc:
+                return "error", None, f"{code} -> unreadable speech URL {loc}"[:200]
             return "other_status", None, f"{code} -> {loc}"[:200]
         if code in (404, 410):
             return "not_found", None, str(code)
-        if code >= 500:
-            info = str(code)
-            continue
-        return "other_status", None, str(code)
+        info = str(code)
     return status, None, info
 
 
@@ -189,8 +237,8 @@ class BridgeResult:
     #: new URLs learnt this run (normalised), stamped or not (dry-run)
     detail_urls: set[str] = field(default_factory=set)
     pdf_urls: set[str] = field(default_factory=set)
-    #: (doc_id, bank, new detail URL) of every row resolved this run
-    resolved_rows: list[tuple[str, str, str]] = field(default_factory=list)
+    #: (doc_id, new detail URL) of every row resolved this run
+    resolved_rows: list[tuple[str, str]] = field(default_factory=list)
     #: newest date among the rows examined (the overlap guard's anchor)
     max_legacy_date: Optional[date] = None
 
@@ -224,7 +272,7 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
             res.counts["resolved"] += 1
             res.detail_urls.add(normalize_url(detail))
             res.pdf_urls.add(normalize_url(detail + ".pdf"))
-            res.resolved_rows.append((row["doc_id"], row.get("source_code", ""), detail))
+            res.resolved_rows.append((row["doc_id"], detail))
             stamps[row["doc_id"]] = [detail + ".pdf"]
             sources[row["doc_id"]] = [detail]
             if len(stamps) >= flush_every:

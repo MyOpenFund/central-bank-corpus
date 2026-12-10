@@ -9,7 +9,7 @@ from typing import Iterable, Iterator, Optional
 
 from .adapters.base import get_adapter
 from .banks import BIS_63
-from .bis_bridge import STATUSES as BRIDGE_STATUSES, TwinIndex, bridge, legacy_rows
+from .bis_bridge import STATUSES as BRIDGE_STATUSES, LegacyIndex, bridge, legacy_rows
 from .config import Config
 from .http import Fetcher
 from .models import DocRecord, compute_doc_id
@@ -72,6 +72,13 @@ def _discover_and_save_bank(code: str, fetcher: Fetcher, storage: Storage,
     # branch reads this hook (see adapters/base.py `discover()`); C1 (shared
     # BIS index) and non-native RePEc D1/D2 are unaffected.
     adapter._skip_known_url = storage.is_known_url
+    # C1 through the BIS walker (manual `discover` without --native-only):
+    # bridged and twin pages are known by their page URL, and a page of a
+    # legacy speech the bridge never saw is recognised by its metadata, so
+    # this path never re-mints a moved speech (review of chantier R13).
+    adapter._skip_known_source_url = storage.is_known_source_url
+    if DocType.C1 in scope and not native_only:
+        adapter._bis_twin_of = _legacy_twin_hook(storage, storage.cfg, None, [code])
     recs = adapter.discover_all(scope=scope, since=since, native_only=native_only)
     counts = storage.save_many(recs, dry_run=dry_run, label=code)
     if report is not None:
@@ -160,6 +167,28 @@ def run(bank_codes: Optional[Iterable[str]] = None,
     return results
 
 
+def _legacy_twin_hook(storage: Storage, cfg: Config, min_date: Optional[date],
+                      banks: Optional[Iterable[str]] = None,
+                      stamps: Optional[dict[str, list[str]]] = None,
+                      resolved: Iterable[tuple[str, str]] = ()):
+    """`twin_of(bank, detail_url, day, speaker, title)` for BISSpeechIndex:
+    the doc_id of the legacy C1 row whose speech that Drupal page is
+    (bis_bridge.LegacyIndex), or None. A hit is remembered in `stamps`
+    (owner doc_id -> [detail URLs]) when given."""
+    idx = LegacyIndex(cfg.bis_twin_days, cfg.bis_twin_min_match)
+    idx.add_rows(legacy_rows(storage, min_date=min_date,
+                             banks=set(banks) if banks else None))
+    for doc_id, detail in resolved:      # this run's bridge (dry run: not stamped)
+        idx.add_page(doc_id, detail)
+
+    def twin_of(bank: str, detail_url: str, day, speaker: str, title: str):
+        owner = idx.owner(bank, day, speaker, title)
+        if owner is not None and stamps is not None:
+            stamps.setdefault(owner, []).append(detail_url)
+        return owner
+    return twin_of
+
+
 def run_bis_sitemap(since: Optional[date] = None,
                     until: Optional[date] = None,
                     only_banks: Optional[set[str]] = None,
@@ -205,22 +234,15 @@ def run_bis_sitemap(since: Optional[date] = None,
     def skip_source_url(u: str) -> bool:
         return storage.is_known_source_url(u) or normalize_url(u) in res.detail_urls
 
-    # Twin pages (one speech, two /speeches/ nodes): known pages by bank and
-    # slug tail, from the manifest and this run's bridge; a twin found is
-    # stamped on its owner row (writing runs) so it is known next night.
-    twins = TwinIndex(cfg.bis_twin_days, cfg.bis_bridge_min_title_match)
-    twins.add_rows(storage.iter_manifest())
-    for doc_id, bank, detail in res.resolved_rows:
-        twins.add(bank, detail, doc_id)
-    for u in res.unresolved:     # 404, wrong redirect, error: match by title
-        twins.add_legacy(u["bank"], u["date"], u["title"], u["doc_id"])
+    # A Drupal page the bridge cannot see (a twin node, or the page of a
+    # legacy row whose redirect is gone or wrong) still belongs to its
+    # legacy row: same bank, speaker, title, close date (LegacyIndex). It is
+    # skipped and, when writing, stamped (page + PDF) on that row.
     twin_stamps: dict[str, list[str]] = {}
-
-    def twin_of(bank: str, detail_url: str) -> Optional[str]:
-        owner = twins.owner(bank, detail_url)
-        if owner is not None:
-            twin_stamps.setdefault(owner, []).append(detail_url)
-        return owner
+    twin_of = _legacy_twin_hook(
+        storage, cfg, start - timedelta(days=max(cfg.bis_bridge_margin_days,
+                                                 cfg.bis_twin_days)),
+        only_banks, twin_stamps, res.resolved_rows)
 
     recs: Iterator[DocRecord] = bis.discover(
         since=since, until=until, only_banks=only_banks,
@@ -230,7 +252,9 @@ def run_bis_sitemap(since: Optional[date] = None,
     )
     counts = storage.save_many(recs, dry_run=dry_run, label="bis-sitemap")
     if twin_stamps and not dry_run:
-        storage.stamp_alt_urls({}, twin_stamps)
+        storage.stamp_alt_urls(
+            {d: [u + ".pdf" for u in urls] for d, urls in twin_stamps.items()},
+            twin_stamps)
     if stats is not None: stats.record_saved_counts(counts)
     return counts
 

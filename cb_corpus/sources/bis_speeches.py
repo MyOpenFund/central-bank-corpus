@@ -211,8 +211,7 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
     citation_title / citation_author / citation_publication_date (BIS's
     publication date, = the slug date on the pages seen 2026-12-10), the
     description (og:description: "Speech by Mr X, Governor of the Bank of
-    Y, at ...") and the PDF: the page's link to `<detail>.pdf`, else that
-    URL by construction (the rule every page checked follows)."""
+    Y, at ...") and the PDF, `<detail>.pdf` by construction."""
     soup = BeautifulSoup(html, "lxml")
     meta: dict[str, str] = {}
     for m in soup.find_all("meta"):
@@ -225,12 +224,9 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
         pub = date.fromisoformat(raw[:10]) if raw else None
     except ValueError:
         pub = None
+    # The PDF is always <page>.pdf (every page checked on 2026-12-10); a page
+    # may also link a RELATED speech's PDF, so links are not read.
     pdf = detail_url + ".pdf"
-    for a in soup.find_all("a", href=True):
-        href = urljoin(detail_url, a["href"]).split("?", 1)[0]
-        if "/speeches/" in href and href.lower().endswith(".pdf"):
-            pdf = href
-            break
     title = meta.get("citation_title") or meta.get("og:title", "")
     title = re.sub(r"\s*\|\s*Bank for International Settlements$", "", title)
     return SpeechDetail(
@@ -284,6 +280,11 @@ class BISSpeechIndex:
                     if url == SITEMAP_INDEX:
                         return None
                     continue
+                tail = xml.rstrip()[-40:]
+                if "</urlset>" not in tail and "</sitemapindex>" not in tail:
+                    # a 200 whose body was cut (proxy/CDN): use what parsed,
+                    # but the night is not complete
+                    self._fail(stats, f"sitemap {url}: body cut (no closing tag)")
                 children, page_locs = parse_sitemap_xml(xml)
                 if depth < _MAX_SITEMAP_DEPTH:
                     nxt.extend(children)
@@ -313,7 +314,7 @@ class BISSpeechIndex:
                  skip_source_url: Optional[Callable[[str], bool]] = None,
                  skip_before: Optional[date] = None,
                  today: Optional[date] = None,
-                 twin_of: Optional[Callable[[str, str], Optional[str]]] = None,
+                 twin_of: Optional[Callable[..., Optional[str]]] = None,
                  ) -> Iterator[DocRecord]:
         """Yield C1 DocRecords by walking the Drupal sitemap.
 
@@ -325,10 +326,13 @@ class BISSpeechIndex:
         entries per slug year (smoke tests). `skip_url(pdf_url)` and
         `skip_source_url(detail_url)` short-circuit BEFORE the detail fetch
         (known speeches, incl. bridged legacy rows). `today` is for tests.
-        `twin_of(bank_code, detail_url)` names the known speech a page is a
-        twin of (Config.bis_twin_days), or None; twins are skipped and
-        counted under `twin_page`, as are twins among this walk's own
-        records (same bank, same slug tail, slug dates that close).
+        `twin_of(bank_code, detail_url, date, speaker, title)` names the
+        legacy row a page is the speech of (pipeline._legacy_twin_hook), or
+        None; such a page is skipped and counted under `twin_page`. Twins
+        between Drupal pages are left to Storage's sha256 dedup (their PDFs
+        are byte-identical). A page whose institution maps to no bank is
+        counted under `no_bank`. `max_per_year` counts only the speeches
+        examined (after the skip hooks).
 
         With `stats`, failures are isolated and recorded: a dead index or
         sitemap page and the fail-loud conditions (no page reached, 0 speech
@@ -356,20 +360,18 @@ class BISSpeechIndex:
         if skip_before and skip_before > lo:
             lo = skip_before
         per_year: dict[int, int] = {}
-        emitted: dict[tuple[str, str], list[tuple[date, str]]] = {}
-        twin_span = cfg.bis_twin_days
         for detail_url, slug_date in dated:
             if slug_date < lo or (until and slug_date > until):
+                continue
+            if skip_source_url is not None and skip_source_url(detail_url):
+                continue
+            if skip_url is not None and skip_url(detail_url + ".pdf"):
                 continue
             if max_per_year:
                 n = per_year.get(slug_date.year, 0)
                 if n >= max_per_year:
                     continue
                 per_year[slug_date.year] = n + 1
-            if skip_source_url is not None and skip_source_url(detail_url):
-                continue
-            if skip_url is not None and skip_url(detail_url + ".pdf"):
-                continue
             try:
                 html = self.fetcher.get_text(detail_url)
             except Exception as exc:
@@ -378,26 +380,23 @@ class BISSpeechIndex:
                 stats.record_fetch_error(f"detail {detail_url}: {exc}")
                 continue
             meta = parse_detail_meta(html, detail_url)
-            if meta.pdf_url != detail_url + ".pdf" and skip_url is not None \
-                    and skip_url(meta.pdf_url):
-                continue
             institution = (_guess_institution(meta.description)
                            or _guess_institution(meta.title))
             bank = bank_for_bis_institution(institution) if institution else None
             if bank is None:
+                # BIS's own speeches, or a description wording we do not read
+                if stats is not None:
+                    stats.record_skip("no_bank", detail_url)
                 continue
             if only_banks and bank.code not in only_banks:
                 continue
-            tail = speech_slug_tail(detail_url) or detail_url
-            owner = twin_of(bank.code, detail_url) if twin_of is not None else None
-            if owner is None:
-                owner = next((u for d, u in emitted.get((bank.code, tail), [])
-                              if abs((d - slug_date).days) <= twin_span), None)
+            day = meta.publication_date or slug_date
+            owner = (twin_of(bank.code, detail_url, day, meta.author, meta.title)
+                     if twin_of is not None else None)
             if owner is not None:
                 if stats is not None:
                     stats.record_skip("twin_page", f"{detail_url} ~ {owner}")
                 continue
-            emitted.setdefault((bank.code, tail), []).append((slug_date, detail_url))
             title = f"{meta.author}: {meta.title}" if meta.author and meta.title \
                 else (meta.title or detail_url)
             yield DocRecord(
@@ -406,7 +405,7 @@ class BISSpeechIndex:
                 title=title,
                 document_url=meta.pdf_url,
                 source_url=detail_url,
-                date=meta.publication_date or slug_date,
+                date=day,
                 provenance="bis_index",
                 mime_type="application/pdf",
                 date_precision="day",    # BIS publication date (YYYYMMDD slug)
