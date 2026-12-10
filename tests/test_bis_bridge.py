@@ -191,6 +191,25 @@ def test_bridge_flushes_every_n_rows(tmp_path, monkeypatch):
     assert flushes == [1, 1]
 
 
+def test_bridge_retries_errored_rows_in_a_second_pass(tmp_path):
+    """2026-12-10 real dry-runs: the first request of the run failed three
+    times in a row (timeout, then reset) and answered fine later."""
+    st = _storage(tmp_path)
+
+    class FirstFails(HeadFetcher):
+        def head(self, url, *, allow_redirects=True):
+            if url == R + "r260701f.htm" and self.calls.count(url) < 3:
+                self.calls.append(url)
+                raise ConnectionError("reset")
+            return super().head(url, allow_redirects=allow_redirects)
+    f = FirstFails()
+    res = bridge(st, f, legacy_rows(st, min_date=date(2026, 4, 2)), write=True)
+    assert res.counts["errors"] == 0 and res.counts["resolved"] == 2
+    assert f.calls.count(R + "r260701f.htm") == 4         # 3 tries, then pass 2
+    assert f.calls.index(R + "r260813h.htm") < len(f.calls) - 1   # deferred, not blocking
+    assert _row(st.cfg, LEGACY[0].doc_id)["alt_source_urls"] == [AU_NEW]
+
+
 def test_bridge_error_is_counted_and_listed(tmp_path):
     st = _storage(tmp_path)
     f = HeadFetcher({**HEADS, R + "r260813h.htm": Resp(500)})

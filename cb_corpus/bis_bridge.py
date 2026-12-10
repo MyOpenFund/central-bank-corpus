@@ -129,15 +129,7 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
         stamps.clear()
         sources.clear()
 
-    for n, row in enumerate(rows, 1):
-        d = _row_date(row)
-        if d is not None and (res.max_legacy_date is None or d > res.max_legacy_date):
-            res.max_legacy_date = d
-        if is_bridged(row):
-            res.counts["already_bridged"] += 1
-            continue
-        status, detail, info = resolve_legacy(fetcher, row["source_url"],
-                                              retries=storage.cfg.max_retries)
+    def handle(row: dict, status: str, detail: Optional[str], info: str) -> None:
         if status == "resolved":
             res.counts["resolved"] += 1
             res.detail_urls.add(normalize_url(detail))
@@ -146,14 +138,31 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
             sources[row["doc_id"]] = [detail]
             if len(stamps) >= flush_every:
                 flush()
+            return
+        res.counts["errors" if status == "error" else status] += 1
+        res.unresolved.append({
+            "doc_id": row["doc_id"], "bank": row.get("source_code", ""),
+            "date": row.get("date") or "", "source_url": row["source_url"],
+            "status": status, "detail": info,
+        })
+
+    retries = storage.cfg.max_retries
+    deferred: list[dict] = []
+    for n, row in enumerate(rows, 1):
+        d = _row_date(row)
+        if d is not None and (res.max_legacy_date is None or d > res.max_legacy_date):
+            res.max_legacy_date = d
+        if is_bridged(row):
+            res.counts["already_bridged"] += 1
+            continue
+        status, detail, info = resolve_legacy(fetcher, row["source_url"], retries=retries)
+        if status == "error":
+            deferred.append(row)     # second chance at the end of the pass
         else:
-            res.counts["errors" if status == "error" else status] += 1
-            res.unresolved.append({
-                "doc_id": row["doc_id"], "bank": row.get("source_code", ""),
-                "date": row.get("date") or "", "source_url": row["source_url"],
-                "status": status, "detail": info,
-            })
+            handle(row, status, detail, info)
         if progress_every and n % progress_every == 0:
             print(f"[bis-bridge] {n} rows: {res.counts}", file=sys.stderr, flush=True)
+    for row in deferred:
+        handle(row, *resolve_legacy(fetcher, row["source_url"], retries=retries))
     flush()
     return res
