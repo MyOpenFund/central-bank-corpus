@@ -164,7 +164,12 @@ class BankAdapter(ABC):
             # job's catalog phase owns that source.
             if native_only:
                 return
-            yield from self._bis.discover(since=since, only_banks={self.bank.code})
+            # The pipeline's known-URL hook also covers legacy /review/ rows
+            # bridged to their Drupal PDF (alt_urls, chantier R13), so a
+            # per-bank C1 walk never re-mints a moved speech under a new id.
+            yield from self._bis.discover(
+                since=since, only_banks={self.bank.code},
+                skip_url=getattr(self, "_skip_known_url", None))
         elif doc_type in (DocType.D1, DocType.D2):
             # WP v3: a bank that declares D1/D2 in `native_types` discovers them
             # from its own site (precise dates, no RePEc lag); every other bank

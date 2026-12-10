@@ -1,20 +1,22 @@
 """Orchestration: discover -> (download) -> manifest, then completeness."""
 from __future__ import annotations
 
+import csv
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from typing import Iterable, Iterator, Optional
 
 from .adapters.base import get_adapter
 from .banks import BIS_63
+from .bis_bridge import STATUSES as BRIDGE_STATUSES, bridge, legacy_rows
 from .config import Config
 from .http import Fetcher
 from .models import DocRecord, compute_doc_id
 from .runreport import RunReport
 from .sources.bis_speeches import BISSpeechIndex, parse_detail
 from .sources.recovery import Source
-from .storage import Storage, status_key
+from .storage import Storage, normalize_url, status_key
 from .taxonomy import DocType, FULL_SCOPE
 
 
@@ -164,25 +166,91 @@ def run_bis_sitemap(since: Optional[date] = None,
                     dry_run: bool = True,
                     config: Optional[Config] = None,
                     max_per_year: Optional[int] = None,
-                    report: Optional[RunReport] = None) -> dict[str, int]:
-    """Discover C1 speeches from BIS yearly sitemaps and (optionally) download.
+                    report: Optional[RunReport] = None,
+                    today: Optional[date] = None) -> dict[str, int]:
+    """Discover C1 speeches from the BIS Drupal sitemap and (optionally) download.
 
-    Single-pass across all 63 banks at once — far faster than per-bank C1
-    discovery because we only walk each yearly sitemap once. Returns a global
-    {status: count} dict.
+    Single-pass across all 63 banks at once. Before the walk, legacy rows
+    near the Drupal floor are bridged to their new URLs (bis_bridge: one
+    request each, once; stamped unless dry_run) so a speech BIS moved and
+    re-dated is never saved under a second doc_id. A bridge request that
+    failed (5xx, network) is a truncation, and every speech dated before
+    the newest legacy date examined + Config.bis_bridge_margin_days is then
+    left for the next run. Returns a global {status: count} dict.
     """
     cfg, fetcher, storage = _make_storage(config)
     bis = BISSpeechIndex(fetcher)
     stats = report.source("bis-sitemap") if report is not None else None
+
+    margin = timedelta(days=cfg.bis_bridge_margin_days)
+    start = max(since, cfg.bis_drupal_floor) if since else cfg.bis_drupal_floor
+    rows = legacy_rows(storage, min_date=start - margin, banks=only_banks)
+    res = bridge(storage, fetcher, rows, write=not dry_run)
+    print(f"bis-sitemap: legacy bridge {res.counts} (dry_run={dry_run})",
+          file=sys.stderr, flush=True)
+    skip_before = None
+    for u in res.unresolved:
+        if u["status"] == "error":
+            if stats is not None:
+                stats.record_fetch_error(
+                    f"bridge {u['source_url']}: {u['detail']}", truncated=True)
+        elif stats is not None:
+            stats.record_skip("bridge_unresolved", f"{u['status']} {u['source_url']}")
+    if res.counts["errors"] and res.max_legacy_date is not None:
+        skip_before = res.max_legacy_date + margin
+
+    def skip_url(u: str) -> bool:
+        return storage.is_known_url(u) or normalize_url(u) in res.pdf_urls
+
+    def skip_source_url(u: str) -> bool:
+        return storage.is_known_source_url(u) or normalize_url(u) in res.detail_urls
+
     recs: Iterator[DocRecord] = bis.discover(
         since=since, until=until, only_banks=only_banks,
         max_per_year=max_per_year,
-        skip_url=storage.is_known_url,
-        stats=stats,
+        skip_url=skip_url, skip_source_url=skip_source_url,
+        skip_before=skip_before, stats=stats, today=today,
     )
     counts = storage.save_many(recs, dry_run=dry_run, label="bis-sitemap")
     if stats is not None: stats.record_saved_counts(counts)
     return counts
+
+
+def run_bis_bridge(write: bool = False,
+                   years: Optional[tuple[int, int]] = None,
+                   banks: Optional[set[str]] = None,
+                   config: Optional[Config] = None,
+                   report: Optional[RunReport] = None) -> dict[str, int]:
+    """Bridge EVERY legacy C1 row to its Drupal URLs (`bis-bridge`, R13).
+
+    One-shot maintenance run (~17.8k requests once): dry-run unless
+    `write`; resumable (bridged rows are skipped, stamps flushed every
+    Config.bis_bridge_flush_every rows). Rows not resolved are listed in
+    reports/bis_bridge_unresolved.csv (rewritten each run). A failed
+    request (5xx, network) is a fetch error: the run ends degraded (rc 3)
+    and a re-run finishes the job."""
+    cfg, fetcher, storage = _make_storage(config)
+    stats = report.source("bis-bridge") if report is not None else None
+    rows = legacy_rows(storage, banks=banks, years=years)
+    res = bridge(storage, fetcher, rows, write=write, progress_every=1000)
+    out = cfg.reports_dir / "bis_bridge_unresolved.csv"
+    with open(out, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=["doc_id", "bank", "date", "source_url",
+                                           "status", "detail"])
+        w.writeheader()
+        w.writerows(res.unresolved)
+    for u in res.unresolved:
+        if stats is None:
+            continue
+        if u["status"] == "error":
+            stats.record_fetch_error(f"bridge {u['source_url']}: {u['detail']}")
+        else:
+            stats.record_skip(u["status"], u["source_url"])
+    if stats is not None:
+        stats.docs_seen += sum(res.counts.values())
+    print(f"bis-bridge: {res.counts} write={write} unresolved -> {out}",
+          file=sys.stderr, flush=True)
+    return {k: res.counts[k] for k in BRIDGE_STATUSES}
 
 
 def _disk_missing_index(storage: Storage, raw,

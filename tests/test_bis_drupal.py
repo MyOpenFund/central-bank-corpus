@@ -279,3 +279,20 @@ def test_without_stats_zero_speeches_raises():
     f = FakeFetcher(_site(**{DEF + "?page=4": NONSPEECH}))
     with pytest.raises(RuntimeError, match="0 speech entries"):
         list(BISSpeechIndex(f).discover(today=TODAY))
+
+
+# -- adapter path (manual `discover` without --native-only) ---------------------
+
+def test_adapter_c1_passes_the_pipeline_skip_hook():
+    from cb_corpus.adapters.base import get_adapter
+    adapter = get_adapter("gb", FakeFetcher({}))
+    seen = {}
+
+    def fake_discover(**kw):
+        seen.update(kw)
+        return iter(())
+    adapter._bis.discover = fake_discover
+    hook = lambda u: True  # noqa: E731
+    adapter._skip_known_url = hook
+    list(adapter.discover(DocType.C1, since=date(2026, 1, 1)))
+    assert seen["skip_url"] is hook and seen["only_banks"] == {"gb"}
