@@ -208,10 +208,12 @@ def run_bis_sitemap(since: Optional[date] = None,
     # Twin pages (one speech, two /speeches/ nodes): known pages by bank and
     # slug tail, from the manifest and this run's bridge; a twin found is
     # stamped on its owner row (writing runs) so it is known next night.
-    twins = TwinIndex(cfg.bis_twin_days)
+    twins = TwinIndex(cfg.bis_twin_days, cfg.bis_bridge_min_title_match)
     twins.add_rows(storage.iter_manifest())
     for doc_id, bank, detail in res.resolved_rows:
         twins.add(bank, detail, doc_id)
+    for u in res.unresolved:     # 404, wrong redirect, error: match by title
+        twins.add_legacy(u["bank"], u["date"], u["title"], u["doc_id"])
     twin_stamps: dict[str, list[str]] = {}
 
     def twin_of(bank: str, detail_url: str) -> Optional[str]:
@@ -252,8 +254,8 @@ def run_bis_bridge(write: bool = False,
     res = bridge(storage, fetcher, rows, write=write, progress_every=1000)
     out = cfg.reports_dir / "bis_bridge_unresolved.csv"
     with open(out, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=["doc_id", "bank", "date", "source_url",
-                                           "status", "detail"])
+        w = csv.DictWriter(fh, fieldnames=["doc_id", "bank", "date", "title",
+                                           "source_url", "status", "detail"])
         w.writeheader()
         w.writerows(res.unresolved)
     for u in res.unresolved:

@@ -38,18 +38,22 @@ class Resp:
         self.headers = {"Location": location} if location else {}
 
 
-def _legacy(code: str, bank: str, day: date) -> DocRecord:
-    return DocRecord(bank_code=bank, doc_type=DocType.C1, title=f"Someone: {code}",
+def _legacy(code: str, bank: str, day: date, title: str) -> DocRecord:
+    return DocRecord(bank_code=bank, doc_type=DocType.C1, title=title,
                      document_url=f"{R}{code}.pdf", source_url=f"{R}{code}.htm",
                      date=day, provenance="bis_index", mime_type="application/pdf",
                      date_precision="day")
 
 
 LEGACY = [
-    _legacy("r260701f", "au", date(2026, 7, 1)),     # BIS re-dated it to 07-30
-    _legacy("r260813h", "us", date(2026, 8, 13)),    # -> 08-17
-    _legacy("r260815z", "gb", date(2026, 8, 13)),    # 404 at BIS
-    _legacy("r200101a", "gb", date(2020, 1, 1)),     # far before the floor
+    # BIS re-dated it to 07-30
+    _legacy("r260701f", "au", date(2026, 7, 1), "Christopher Kent: Additional monetary "
+            "policy tools - reflections and a new framework"),
+    _legacy("r260813h", "us", date(2026, 8, 13),            # -> 08-17
+            "Lisa D Cook: Outlook for the US and Alaskan economies"),
+    _legacy("r260815z", "gb", date(2026, 8, 13),            # 404 at BIS
+            "Andrew Bailey: Growth and regulation"),
+    _legacy("r200101a", "gb", date(2020, 1, 1), "Someone: Old"),   # before the floor
 ]
 HEADS = {
     R + "r260701f.htm": Resp(301, AU_NEW),
@@ -147,7 +151,7 @@ def test_bridge_write_stamps_resolved_rows_only(tmp_path):
     f = HeadFetcher()
     res = bridge(st, f, legacy_rows(st, min_date=date(2026, 4, 2)), write=True)
     assert res.counts == {"resolved": 2, "already_bridged": 0, "not_found": 1,
-                          "other_status": 0, "errors": 0}
+                          "other_status": 0, "mismatch": 0, "errors": 0}
     au = _row(st.cfg, LEGACY[0].doc_id)
     assert au["alt_source_urls"] == [AU_NEW]
     assert au["alt_urls"] == [AU_NEW + ".pdf"]
@@ -209,6 +213,35 @@ def test_bridge_retries_errored_rows_in_a_second_pass(tmp_path):
     assert f.calls.count(R + "r260701f.htm") == 4         # 3 tries, then pass 2
     assert f.calls.index(R + "r260813h.htm") < len(f.calls) - 1   # deferred, not blocking
     assert _row(st.cfg, LEGACY[0].doc_id)["alt_source_urls"] == [AU_NEW]
+
+
+def test_bridge_refuses_a_redirect_to_another_speech(tmp_path):
+    """Real case 2026-12-10: r260730s (Andrew Bailey, "Growth and
+    regulation", 2026-07-30) 301s to /speeches/20130712-challenges-
+    prudential-regulation. Stamping it would make the row's fallback URL
+    another speech."""
+    st = _storage(tmp_path)
+    wrong = S + "20130712-challenges-prudential-regulation"
+    heads = {**HEADS, R + "r260813h.htm": Resp(301, wrong)}
+    res = bridge(st, HeadFetcher(heads), legacy_rows(st, min_date=date(2026, 4, 2)),
+                 write=True)
+    assert res.counts["mismatch"] == 1 and res.counts["resolved"] == 1
+    assert not _row(st.cfg, LEGACY[1].doc_id).get("alt_urls")
+    [mm] = [u for u in res.unresolved if u["status"] == "mismatch"]
+    assert mm["title"] == LEGACY[1].title and wrong in mm["detail"]
+
+
+def test_title_match_score():
+    from cb_corpus.bis_bridge import title_match
+    assert title_match(S + "20260701-new-landscape-global-capital-flows-and-chinas-"
+                       "high-level-opening-up", "Zhu Hexin: New landscape of global "
+                       "capital flows and China's high-level opening-up") == 1.0
+    assert title_match(S + "20260507-policy-rate-raised-425-percent",
+                       "X: Policy rate raised to 4.25 percent") == 0.8
+    assert title_match(S + "20130712-challenges-prudential-regulation",
+                       "Andrew Bailey: Growth and regulation") < 0.5
+    assert title_match(S + "20260505-forever-hawkish", "Ale&#353; Michl: Forever hawkish") == 1.0
+    assert title_match(S + "20260505-economie-francaise", "X: L'économie française") == 1.0
 
 
 def test_bridge_error_is_counted_and_listed(tmp_path):
@@ -325,11 +358,12 @@ def test_run_bis_bridge_writes_csv_report_and_rc(tmp_path, monkeypatch):
     report = RunReport("central-bank-corpus", "bis-bridge")
     counts = pipeline.run_bis_bridge(write=True, config=cfg, report=report)
     assert counts == {"resolved": 2, "already_bridged": 0, "not_found": 1,
-                      "other_status": 0, "errors": 1}
+                      "other_status": 0, "mismatch": 0, "errors": 1}
     with open(cfg.reports_dir / "bis_bridge_unresolved.csv") as fh:
         rows = list(csv.DictReader(fh))
     assert {r["status"] for r in rows} == {"not_found", "error"}
-    assert set(rows[0]) >= {"doc_id", "bank", "date", "source_url", "status", "detail"}
+    assert set(rows[0]) >= {"doc_id", "bank", "date", "title", "source_url", "status",
+                            "detail"}
     assert report.finish() == 3                 # an error: re-run to finish
 
 
@@ -352,7 +386,7 @@ def test_cli_bis_bridge_is_a_reporting_command(tmp_path, monkeypatch):
     def fake(**kw):
         seen.update(kw)
         return {"resolved": 0, "already_bridged": 0, "not_found": 0,
-                "other_status": 0, "errors": 0}
+                "other_status": 0, "mismatch": 0, "errors": 0}
     monkeypatch.setattr(cli, "run_bis_bridge", fake)
     assert cli.main(["bis-bridge", "--years", "2024-2025", "--banks", "gb"]) == 0
     assert seen["write"] is False and seen["years"] == (2024, 2025)
@@ -430,6 +464,26 @@ def test_twin_rule_in_dry_run_and_among_new_speeches(tmp_path, monkeypatch):
     counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=True)
     assert counts.get("dry-run") == 2                     # my (once) + ca
     assert report.source("bis-sitemap").skipped.get("twin_page") == 2
+
+
+def test_unbridged_legacy_row_owns_its_drupal_page_by_title(tmp_path, monkeypatch):
+    """r260815z (gb, Bailey, "Growth and regulation") cannot be bridged
+    (404 here, a wrong redirect in real life); its Drupal page
+    /speeches/20260731-growth-and-regulation must not become a second row."""
+    _storage(tmp_path)
+    bailey = S + "20260731-growth-and-regulation"
+    detail = ('<meta name="citation_title" content="Growth and regulation">'
+              '<meta name="citation_author" content="Andrew Bailey">'
+              '<meta name="description" content="Speech by Mr Andrew Bailey, Governor '
+              'of the Bank of England, at X">')
+    pages = _twin_site([bailey], {bailey: detail})
+    counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
+    assert counts.get("saved") == 2                        # my + ca
+    stats = report.source("bis-sitemap")
+    assert stats.skipped.get("twin_page") == 1
+    assert bailey in stats.skip_samples["twin_page"][0]
+    row = _row(Config(data_dir=tmp_path), LEGACY[2].doc_id)
+    assert row["alt_source_urls"] == [bailey]              # known next night
 
 
 def test_same_tail_other_bank_or_far_apart_is_not_a_twin(tmp_path, monkeypatch):

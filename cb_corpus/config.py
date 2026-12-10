@@ -214,6 +214,15 @@ class Config:
     # has the same slug after the date and a slug date at most this many
     # days away.
     bis_twin_days: int = 60
+    # BIS redirects some legacy pages to ANOTHER speech (r260730s, Bailey
+    # 2026 -> a 2013 page, seen 2026-12-10). A redirect is only stamped when
+    # at least this share of the new page's slug words appear in the legacy
+    # row's title (real 2026 redirects score 0.8-1.0, the wrong one 0.33)
+    # and its slug date is within a year of the row's date; else the row is
+    # a `mismatch` (listed, not stamped). The same score lets an unbridged
+    # legacy row own its Drupal page (twin rule) when the redirect is wrong
+    # or gone.
+    bis_bridge_min_title_match: float = 0.5
     # `bis-bridge --write` persists its stamps every N rows, so a stopped
     # run loses at most N requests (it is resumable: bridged rows are skipped).
     bis_bridge_flush_every: int = 500
@@ -271,6 +280,11 @@ class Config:
             low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days") else 1
             if isinstance(v, bool) or not isinstance(v, int) or v < low:
                 raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
+
+        t = self.bis_bridge_min_title_match
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
+            raise ValueError(
+                f"Config.bis_bridge_min_title_match must be in (0, 1], got {t!r}")
 
         m = self.min_pdf_bytes
         if isinstance(m, bool) or not isinstance(m, int) or m < 0:

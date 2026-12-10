@@ -20,9 +20,11 @@ skipped, stamps are flushed every Config.bis_bridge_flush_every rows).
 """
 from __future__ import annotations
 
+import html
 import re
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Iterable, Iterator, Optional
@@ -34,7 +36,34 @@ from .storage import Storage, normalize_url
 #: The detail page of a legacy C1 row (the URL the bridge asks BIS about).
 LEGACY_SOURCE_RE = re.compile(r"^https?://www\.bis\.org/review/r\d{6}[a-z]?\.htm$", re.I)
 _REDIRECTS = (301, 302, 303, 307, 308)
-STATUSES = ("resolved", "already_bridged", "not_found", "other_status", "errors")
+STATUSES = ("resolved", "already_bridged", "not_found", "other_status", "mismatch",
+            "errors")
+#: a redirect whose slug date is further than this from the row's date is
+#: a mismatch whatever the title says (real 2026 shifts: -45 to +29 days)
+_MAX_SHIFT_DAYS = 366
+
+
+def _words(text: str) -> set[str]:
+    text = html.unescape(text)
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    text = text.lower().replace("\u2019", "'")
+    # both spellings of an elided word: "china's" -> chinas, "l'economie" -> economie
+    return (set(re.findall(r"[a-z0-9]+", text.replace("'", "")))
+            | set(re.findall(r"[a-z0-9]+", text)))
+
+
+def title_match(speech_url: str, title: str) -> float:
+    """Share of a speech page's slug words (after the date) found in a
+    legacy row's title (the part after "Speaker: "); 0.0 if not a speech
+    page. Accents, HTML entities and apostrophes are folded."""
+    tail = speech_slug_tail(speech_url)
+    if not tail:
+        return 0.0
+    slug = {w for w in tail.split("-") if w}
+    if not slug:
+        return 0.0
+    words = _words(title.split(": ", 1)[-1])
+    return len(slug & words) / len(slug)
 
 
 class TwinIndex:
@@ -44,9 +73,21 @@ class TwinIndex:
     or in `alt_source_urls`). Used by bis-sitemap to recognise a second
     /speeches/ node of a speech it already has (Config.bis_twin_days)."""
 
-    def __init__(self, span_days: int):
+    def __init__(self, span_days: int, min_match: float = 0.5):
         self.span = span_days
+        self.min_match = min_match
         self._by: dict[tuple[str, str], list[tuple[date, str]]] = {}
+        self._legacy: dict[str, list[tuple[date, str, str]]] = {}
+
+    def add_legacy(self, bank: str, day: str, title: str, doc_id: str) -> None:
+        """A legacy row the bridge could not link (404, wrong redirect,
+        error): it owns a Drupal page of the same bank whose slug date is
+        within the span and whose slug words match its title."""
+        try:
+            d = date.fromisoformat((day or "")[:10])
+        except ValueError:
+            return
+        self._legacy.setdefault(bank, []).append((d, title, doc_id))
 
     def add(self, bank: str, url: str, doc_id: str) -> None:
         tail, d = speech_slug_tail(url), speech_slug_date(url)
@@ -65,8 +106,13 @@ class TwinIndex:
         tail, d = speech_slug_tail(url), speech_slug_date(url)
         if not tail or not d:
             return None
-        return next((o for od, o in self._by.get((bank, tail), [])
-                     if abs((od - d).days) <= self.span), None)
+        owner = next((o for od, o in self._by.get((bank, tail), [])
+                      if abs((od - d).days) <= self.span), None)
+        if owner is None:
+            owner = next((o for od, t, o in self._legacy.get(bank, [])
+                          if abs((od - d).days) <= self.span
+                          and title_match(url, t) >= self.min_match), None)
+        return owner
 
 
 def is_bridged(row: dict) -> bool:
@@ -163,7 +209,17 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
         stamps.clear()
         sources.clear()
 
+    min_match = storage.cfg.bis_bridge_min_title_match
+
     def handle(row: dict, status: str, detail: Optional[str], info: str) -> None:
+        if status == "resolved":
+            score = title_match(detail, row.get("title") or "")
+            new_d, old_d = speech_slug_date(detail), _row_date(row)
+            shift = abs((new_d - old_d).days) if new_d and old_d else 0
+            if score < min_match or shift > _MAX_SHIFT_DAYS:
+                status, info = "mismatch", (f"-> {detail} (title match "
+                                            f"{score:.2f}, {shift} d)")
+                detail = None
         if status == "resolved":
             res.counts["resolved"] += 1
             res.detail_urls.add(normalize_url(detail))
@@ -177,7 +233,8 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
         res.counts["errors" if status == "error" else status] += 1
         res.unresolved.append({
             "doc_id": row["doc_id"], "bank": row.get("source_code", ""),
-            "date": row.get("date") or "", "source_url": row["source_url"],
+            "date": row.get("date") or "", "title": row.get("title") or "",
+            "source_url": row["source_url"],
             "status": status, "detail": info,
         })
 
