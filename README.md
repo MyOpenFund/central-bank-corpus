@@ -20,7 +20,14 @@ no machine-translated or model-generated text.
 ## What's wired up
 
 - **BIS speech index** (`sources/bis_speeches.py`) → speeches (C1) for all 63 banks from the
-  BIS yearly sitemaps; keeps the **original PDF**. Institution attribution is **alias-aware**
+  BIS Drupal XML sitemap (`/sitemap.xml` → paged `/default/sitemap.xml?page=N`, speeches at
+  `/speeches/YYYYMMDD-<slug>`, since mid-2026); keeps the **original PDF**. The walker never
+  goes below `Config.bis_drupal_floor` (2026-06-01): older speeches stay under their legacy
+  `/review/rYYMMDDx.pdf` rows (BIS 301s those URLs to the new pages, often re-dated), which
+  `bis-sitemap` bridges to the new URLs first (`bis_bridge.py`: `alt_source_urls`/`alt_urls`,
+  `doc_id` unchanged), so a moved speech never gets a second id. An index that reaches no
+  page, a sitemap with no speech, or a newest speech older than `Config.bis_fresh_days` (30)
+  is a truncation (rc `3`): the 2026-08 move went unnoticed for four months at rc `0`. Institution attribution is **alias-aware**
   (`banks.py::BIS_ALIASES`, accent/apostrophe-insensitive) so renamed / historical / native
   BIS labels (e.g. "Bank of Latvia" → `lv`, pre-2010 "…US Federal Reserve System" → `us`)
   still map to the right bank instead of being silently dropped.
@@ -126,7 +133,8 @@ no machine-translated or model-generated text.
   `reindex-from-disk`) → rebuild manifest rows for PDFs that are **on disk but missing from the
   manifest** (e.g. the manifest was reset/lost while downloads kept accumulating). Replays
   discovery — native per-bank adapters (`--source native`, default; covers C1/A/B/E/F) or BIS
-  sitemaps (`--source bis-sitemap`; C1) — to recover each document's exact **date** and **title**,
+  sitemaps (`--source bis-sitemap`; C1: replays the pre-2026 yearly sitemaps, which BIS no
+  longer serves, so it matches nothing new today) — to recover each document's exact **date** and **title**,
   then writes the row **without re-downloading the PDF**, matched to the on-disk file by the
   stable `doc_id`. Dry-run by default (`--write` to persist); idempotent. An on-disk `.pdf`
   that fails the PDF content check (truncated, too small, an error page) returns
@@ -257,6 +265,24 @@ year leaves `local_path` under the old year folder (`data/raw/<bank>/<type>/<old
    `year` and the extra keys on `doc_id`; nothing is re-downloaded or re-embedded). The search
    index (Qdrant payloads) is **not** updated by this command nor by the vault: another tool
    syncs the payload metadata afterwards, so date filters keep the old dates until it has run.
+
+### Maintenance: bis-bridge (one-shot, chantier R13)
+
+BIS moved every speech to its Drupal site and answers each legacy `/review/rYYMMDDx.htm`
+**and** `.pdf` with a 301 to the new HTML page, so a legacy C1 row can no longer be
+re-downloaded from its `document_url` (with `pdf_url_served_html="reject"` the HTML is
+refused, never stored). `python -m cb_corpus bis-bridge [--years …] [--banks …] [--write]`
+reads that redirect for every legacy C1 row (one HEAD each, redirects not followed, ~17.8k
+requests at the 0.5 s throttle ≈ 2 h 30, once) and stamps the new page (`alt_source_urls`)
+and PDF (`alt_urls`) on the row, add-only, `doc_id` unchanged; `save()` then falls back to
+the alt URL. Dry-run by default (counts only). Resumable: bridged rows are skipped and
+stamps are flushed every `Config.bis_bridge_flush_every` (500) rows. Rows not resolved are
+listed in `data/reports/bis_bridge_unresolved.csv` (rewritten each run: `not_found`,
+`other_status`, `error`); a failed request (5xx, network) ends the run at rc `3`, and a
+re-run finishes it. It writes a `runs.jsonl` row (`command: bis-bridge`). `bis-sitemap`
+runs the same bridge itself for the legacy rows dated after
+`Config.bis_drupal_floor - Config.bis_bridge_margin_days` (60), so the nightly does not
+depend on this command.
 
 ### Maintenance: orphan sweep
 
@@ -416,8 +442,10 @@ a rerun upgrades 0 and `python -m vault_contract.check data/manifest --corpus ce
 ```bash
 python -m cb_corpus list-banks
 
-# Speeches (C1) — single pass over the BIS yearly sitemaps, all banks at once
+# Speeches (C1) — single pass over the BIS Drupal sitemap, all banks at once
 python -m cb_corpus bis-sitemap --download
+# Legacy speech rows -> their new BIS URLs (one-shot, resumable; dry-run unless --write)
+python -m cb_corpus bis-bridge --write
 
 # Working papers (D1/D2) via RePEc (paginated, dated) — every wired bank, native ones included
 python -m cb_corpus repec --download                  # all wired series
@@ -531,7 +559,7 @@ cb_corpus/
   filelock.py        sidecar flock shared by the manifests and the quarantine
   htmlpdf.py         headless-Chrome HTML→PDF (shared profile)
   completeness.py    expected-vs-downloaded matrix
-  pipeline.py        run() (convergence), run_bis_sitemap(), run_repec(),
+  pipeline.py        run() (convergence), run_bis_sitemap(), run_bis_bridge(), run_repec(),
                      reindex_*_from_disk() (manifest recovery, no re-download), run_*_recovery()
   cli.py             command line (`python -m cb_corpus --help` lists every subcommand)
   runreport.py       run reports (data/runs.jsonl) + honest exit codes
@@ -549,8 +577,9 @@ cb_corpus/
   wp_dates.py        WP v3 day recovery (PDF /CreationDate + Wayback, committed index)
   repec_check.py     RePEc completeness audit + repec-reconcile
   c2_migrate.py      one-shot ECB C2 enrichment from foedb
+  bis_bridge.py      legacy /review/ speech rows -> their BIS Drupal URLs (alt URLs)
   sources/
-    bis_speeches.py  BIS speech index         -> C1 (alias-aware attribution)
+    bis_speeches.py  BIS speech index (Drupal sitemap) -> C1 (alias-aware attribution)
     repec.py         RePEc discovery          -> D1/D2 (paginated, dated)
     wayback.py       Wayback CDX recovery      -> dead-but-official PDFs/HTML
     recovery.py      uniform recovery-source abstraction
