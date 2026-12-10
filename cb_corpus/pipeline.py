@@ -220,17 +220,24 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
     return twin_of
 
 
-def mass_failure(counts: dict[str, int], cfg: Config) -> Optional[str]:
-    """Why a `bis-sitemap` save batch must not read as a clean run, or None.
+def mass_failure(counts: dict[str, int], cfg: Config,
+                 detail_failures: int = 0) -> Optional[str]:
+    """Why a `bis-sitemap` walk + save batch must not read as a clean run,
+    or None.
 
     RunReport.finish ends `ok` as soon as one document is new, whatever
-    failed: 168 of 249 speeches failed at rc 0 on 2026-12-10. At least
-    Config.bis_min_failed failures that are MORE than
+    failed: 168 of 249 speeches failed at rc 0 on 2026-12-10. Failures are
+    the downloads that failed (`error`, content refusals included) plus the
+    speech pages that could not be fetched or read (`detail_failures`). At
+    least Config.bis_min_failed failures that are MORE than
     Config.bis_max_failed_fraction of saved + failed degrade the run."""
-    failed, tried = counts.get("error", 0), counts.get("error", 0) + counts.get("saved", 0)
+    failed = counts.get("error", 0) + detail_failures
+    tried = failed + counts.get("saved", 0)
     if failed >= cfg.bis_min_failed and failed > cfg.bis_max_failed_fraction * tried:
-        return (f"{failed} of {tried} downloads failed (> "
-                f"{cfg.bis_max_failed_fraction:.0%}, see download_errors.jsonl)")
+        return (f"{failed} of {tried} speeches failed ({counts.get('error', 0)} "
+                f"downloads, {detail_failures} pages; > "
+                f"{cfg.bis_max_failed_fraction:.0%}, see download_errors.jsonl "
+                f"and the run's error samples)")
     return None
 
 
@@ -307,7 +314,7 @@ def run_bis_sitemap(since: Optional[date] = None,
             {d: [pdf for _, pdf in hits if pdf] for d, hits in twin_stamps.items()},
             {d: [page for page, _ in hits] for d, hits in twin_stamps.items()})
     if stats is not None: stats.record_saved_counts(counts)
-    failure = mass_failure(counts, cfg)
+    failure = mass_failure(counts, cfg, bis.detail_failures)
     if failure:
         print(f"bis-sitemap: {failure}", file=sys.stderr, flush=True)
         if report is not None:

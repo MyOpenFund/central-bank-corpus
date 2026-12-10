@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Callable, Iterator, Optional
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import urlunsplit, urldefrag, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -57,7 +57,9 @@ _REVIEW_PDF_RE = re.compile(r"^https?://[^/]+/review/r(\d{6})[a-z]?\.pdf$", re.I
 # Capitals occur: BIS writes currency signs as EUR / PS ("a-EUR2-coin").
 SPEECH_PAGE_RE = re.compile(r"^https://www\.bis\.org/speeches/(\d{8})-[A-Za-z0-9-]+$")
 # The blocks holding a speech page's action buttons (PDF, share, mail).
+_BLOCKS = ".hero-publication__buttons, .publication-body__buttons"
 _BUTTONS = ".hero-publication__buttons a[href], .publication-body__buttons a[href]"
+_BIS_HOSTS = ("www.bis.org", "bis.org")
 # A complete sitemap document ends with its closing tag (comments allowed).
 _CLOSED_RE = re.compile(r"</(?:urlset|sitemapindex)>\s*(?:<!--.*?-->\s*)*\Z", re.S)
 # Sitemap index depth cap (root -> default -> pages is 2 today).
@@ -213,6 +215,9 @@ class SpeechDetail:
     pdf_url: Optional[str]          # None: BIS publishes no PDF of this speech
     #: several different PDFs behind the buttons, none of them `<page>.pdf`
     pdf_ambiguous: bool = False
+    #: the page holds its PDF button blocks (present even when BIS has no
+    #: PDF); False = the markup changed and "no PDF" cannot be trusted
+    buttons_found: bool = True
 
 
 def _speech_pdfs(soup: BeautifulSoup, detail_url: str) -> list[str]:
@@ -228,9 +233,13 @@ def _speech_pdfs(soup: BeautifulSoup, detail_url: str) -> list[str]:
         for a in links:
             url = urldefrag(urljoin(detail_url, a["href"].strip())).url
             parts = urlsplit(url)
-            if (parts.scheme in ("http", "https") and parts.hostname == "www.bis.org"
+            if (parts.scheme.lower() in ("http", "https")
+                    and (parts.hostname or "") in _BIS_HOSTS
                     and parts.path.lower().endswith(".pdf")):
-                out.append(url)
+                # one spelling of BIS's host, so a PDF URL (doc_id) never
+                # depends on how a page happens to write its link
+                out.append(urlunsplit(("https", "www.bis.org", parts.path,
+                                       parts.query, "")))
         return list(dict.fromkeys(out))
     own = detail_url + ".pdf"
     if own in pdfs(soup.select("a[href]")):
@@ -267,6 +276,7 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
         description=meta.get("description") or meta.get("og:description", ""),
         pdf_url=pdfs[0] if pdfs else None,
         pdf_ambiguous=len(pdfs) > 1,
+        buttons_found=bool(soup.select(_BLOCKS)),
     )
 
 
@@ -275,6 +285,7 @@ class BISSpeechIndex:
 
     def __init__(self, fetcher: Optional[Fetcher] = None):
         self.fetcher = fetcher or Fetcher()
+        self.detail_failures = 0
 
     def list_years(self) -> list[tuple[int, str]]:
         xml = self.fetcher.get_text(SITEMAP_INDEX)
@@ -377,6 +388,9 @@ class BISSpeechIndex:
         """
         cfg = getattr(self.fetcher, "cfg", None) or Config()
         today = today or date.today()
+        #: detail pages that failed (fetch or parse) in this walk; they feed
+        #: the mass-failure rule of bis-sitemap (pipeline.mass_failure)
+        self.detail_failures = 0
         locs = self._walk_sitemap(stats)
         if locs is None:
             return
@@ -413,8 +427,19 @@ class BISSpeechIndex:
                 if stats is None:
                     raise
                 stats.record_fetch_error(f"detail {detail_url}: {exc}")
+                self.detail_failures += 1
                 continue
             meta = parse_detail_meta(html, detail_url)
+            if not meta.buttons_found:
+                # Every speech page holds its PDF button blocks, with or
+                # without a PDF. Without them "no PDF" is unknowable: saving
+                # the page as an HTML speech would be silent and permanent.
+                msg = f"detail {detail_url}: no PDF button block (markup changed?)"
+                if stats is None:
+                    raise RuntimeError(msg)
+                stats.record_fetch_error(msg)
+                self.detail_failures += 1
+                continue
             institution = (_guess_institution(meta.description)
                            or _guess_institution(meta.title))
             bank = bank_for_bis_institution(institution) if institution else None

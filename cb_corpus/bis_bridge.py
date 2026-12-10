@@ -131,6 +131,7 @@ class HeldIndex:
     def __init__(self, cfg, describe):
         self.twin_days = cfg.bis_twin_days
         self.unbridged_days = cfg.bis_unbridged_match_days
+        self.held_fallback_days = cfg.bis_held_fallback_days
         self.min_match = cfg.bis_twin_min_match
         self.describe = describe          # page URL -> normalised description | None
         self._by_bank: dict[str, list[dict]] = {}
@@ -158,7 +159,7 @@ class HeldIndex:
 
     def owner(self, bank: str, day: Optional[date], speaker: str, title: str,
               description: str) -> Optional[tuple[str, str]]:
-        """(doc_id, "twin_page" | "legacy_match") or None."""
+        """(doc_id, "twin_page" | "legacy_match" | "held_match") or None."""
         if day is None:
             return None
         cands = []
@@ -176,12 +177,19 @@ class HeldIndex:
                 if dist <= self.unbridged_days:
                     cands.append((dist, 1, e, None))
         want = norm_description(description)
-        for _, kind, e, page in sorted(cands, key=lambda c: (c[0], c[1])):
+        for dist, kind, e, page in sorted(cands, key=lambda c: (c[0], c[1])):
             if kind == 1:
                 return e["doc_id"], "legacy_match"
             held = self.describe(page)
             if want and held and held == want:
                 return e["doc_id"], "twin_page"
+            if held is None and dist <= self.held_fallback_days:
+                # The held page cannot be read back (BIS renamed or re-dated
+                # it and the old URL is dead): no description to compare.
+                # Same bank, speaker and title this close is taken as the
+                # held speech -- listed, never stamped, so a wrong call is
+                # not locked in (an HTML speech has no sha256 backstop).
+                return e["doc_id"], "held_match"
         return None
 
 

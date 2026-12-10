@@ -275,7 +275,8 @@ def test_bis_speech_index_discovers_and_attributes_bank():
             '<meta name="citation_author" content="Andrew Bailey">'
             '<meta name="citation_publication_date" content="2026-11-18">'
             '<meta name="description" content="Speech by Andrew Bailey, '
-            'Governor of the Bank of England, at a conference">',
+            'Governor of the Bank of England, at a conference">'
+            '<div class="hero-publication__buttons"></div>',
         "/sitemap.xml":
             f'<urlset><url><loc>{detail_url}</loc></url></urlset>',
     }

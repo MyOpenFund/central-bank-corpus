@@ -34,7 +34,8 @@ INDEX_XML = ('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 PAGE2 = ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'
          'https://www.bis.org/speeches/20261208-x</loc></url></urlset>')
 DETAIL = ('<meta name="citation_title" content="X">'
-          '<meta name="description" content="Speech by Y, Governor of the Bank of England">')
+          '<meta name="description" content="Speech by Y, Governor of the Bank of England">'
+          '<div class="hero-publication__buttons"></div>')
 
 
 def test_dead_page_is_isolated_and_recorded():

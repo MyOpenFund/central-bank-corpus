@@ -316,10 +316,12 @@ def _site_pages():
     us_detail = ('<meta name="citation_title" content="Outlook">'
                  '<meta name="citation_author" content="Lisa D Cook">'
                  '<meta name="description" content="Speech by Ms Lisa D Cook, Member of '
-                 'the Board of Governors of the Federal Reserve System, at X">')
+                 'the Board of Governors of the Federal Reserve System, at X">'
+                 '<div class="hero-publication__buttons"></div>')
     ca_detail = ('<meta name="citation_title" content="Framework">'
                  '<meta name="description" content="Remarks by Mr Tiff Macklem, Governor '
-                 'of the Bank of Canada, at Y">')
+                 'of the Bank of Canada, at Y">'
+                 '<div class="hero-publication__buttons"></div>')
     return {"https://www.bis.org/sitemap.xml": page,
             AU_NEW: detail_au, US_NEW: us_detail,
             S + "20261208-expanding-opportunity-through-islamic-finance": detail_my,
@@ -475,7 +477,8 @@ def _page(author, title, institution):
     return (f'<meta name="citation_title" content="{title}">'
             f'<meta name="citation_author" content="{author}">'
             f'<meta name="description" content="Speech by {author}, Governor '
-            f'of the {institution}, at X">')
+            f'of the {institution}, at X">'
+            f'<div class="hero-publication__buttons"></div>')
 
 
 def _twin_site(extra_locs, extra_pages):

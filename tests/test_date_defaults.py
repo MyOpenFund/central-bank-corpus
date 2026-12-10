@@ -89,7 +89,8 @@ def test_bis_speeches_state_day_precision():
     detail = ('<html><head><meta name="citation_title" content="A speech">'
               '<meta name="citation_publication_date" content="2026-12-08">'
               '<meta name="description" content="Speech by X, Governor of the '
-              'Bank of England, in London."></head></html>')
+              'Bank of England, in London."></head>'
+              '<body><div class="hero-publication__buttons"></div></body></html>')
     # dict order matters: _Pages matches the first key contained in the URL
     f = _Pages({"20261208-a-speech": detail, "sitemap.xml": page})
     recs = list(BISSpeechIndex(f).discover(today=date(2026, 12, 10)))
