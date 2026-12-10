@@ -62,6 +62,8 @@ _BUTTONS = ".hero-publication__buttons a[href], .publication-body__buttons a[hre
 _BLOCK_ITEMS = (".hero-publication__buttons a, .hero-publication__buttons button, "
                 ".publication-body__buttons a, .publication-body__buttons button")
 _BIS_HOSTS = ("www.bis.org", "bis.org")
+# A button labelled with the word PDF ("PDF (5 Pages)" today; "Download PDF")
+_PDF_WORD = re.compile(r"\bpdf\b", re.I)
 # A complete sitemap document ends with its closing tag (comments allowed).
 _CLOSED_RE = re.compile(r"</(?:urlset|sitemapindex)>\s*(?:<!--.*?-->\s*)*\Z", re.S)
 # Sitemap index depth cap (root -> default -> pages is 2 today).
@@ -283,8 +285,8 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
         pdf_ambiguous=len(pdfs) > 1,
         buttons_found=bool(soup.select(_BLOCKS)),
         pdf_unreadable=not pdfs and any(
-            (el.get("aria-label") or el.get("title") or el.get_text(" ", strip=True))
-            .strip().lower().startswith("pdf")
+            _PDF_WORD.search(el.get("aria-label") or el.get("title")
+                             or el.get_text(" ", strip=True))
             for el in soup.select(_BLOCK_ITEMS)),
     )
 
@@ -475,13 +477,14 @@ class BISSpeechIndex:
             if hit is not None:
                 owner, kind = hit
                 if kind == "held_unreadable":
-                    # a held page that may be this speech failed tonight:
-                    # decide next run rather than save a possible duplicate
+                    # a held page that may be this speech failed: decide next
+                    # run rather than save a possible duplicate. A truncation,
+                    # so a page that keeps failing is red every night, never
+                    # a quiet loss (re-review of #51, I2).
                     if stats is not None:
                         stats.record_fetch_error(
                             f"detail {detail_url}: held page of {owner} unreadable "
-                            f"tonight, decided next run")
-                    self.detail_failures += 1
+                            f"tonight, decided next run", truncated=True)
                 elif stats is not None:
                     stats.record_skip(kind, f"{detail_url} ~ {owner}")
                 continue

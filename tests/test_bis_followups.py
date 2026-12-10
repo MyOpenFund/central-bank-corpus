@@ -164,6 +164,12 @@ def test_pdf_labelled_button_without_a_usable_pdf_is_a_parse_failure(html):
     assert stats.truncated is True
 
 
+@pytest.mark.parametrize("label", ["Download PDF", "Full text (PDF)", "pdf"])
+def test_pdf_anywhere_in_the_button_label_counts(label):
+    html = _pdf_button("/media/1234/download", label=label)
+    assert parse_detail_meta(html, CA).pdf_unreadable is True
+
+
 def test_share_buttons_are_not_pdf_buttons():
     assert parse_detail_meta(NL_HTML, NL).pdf_unreadable is False
     assert parse_detail_meta(NL_HTML, NL).pdf_url is None
@@ -179,11 +185,16 @@ def test_page_pdf_linked_anyway_needs_no_button_block():
     assert stats.truncated is False
 
 
-def test_mass_failure_rate_is_over_pages_examined():
-    """Review of #51, 3: 5 failed pages among 60 read fine is not a mass failure."""
+def test_mass_failure_has_two_rates():
+    """Pages: failures over pages examined (5 of 65 is fine, 20 of 65 is
+    not). Downloads: failures over downloads tried, never diluted by the
+    ~91 no_bank pages re-read every night (re-review of #51, I1)."""
     cfg = Config()
     assert pipeline.mass_failure({"saved": 2}, cfg, detail_failures=5, examined=65) is None
     assert pipeline.mass_failure({"saved": 2}, cfg, detail_failures=20, examined=65)
+    assert pipeline.mass_failure({"saved": 1, "error": 8}, cfg, 0, examined=100)
+    assert pipeline.mass_failure({"saved": 75, "error": 25}, cfg, 0, examined=100)
+    assert pipeline.mass_failure({"saved": 81, "error": 1}, cfg, 0, examined=172) is None
 
 
 def _saved_nl_then(tmp_path, monkeypatch, new_url, html, held_error):
@@ -226,6 +237,7 @@ def test_transient_held_page_defers_instead_of_dropping(tmp_path, monkeypatch):
     stats = report.source("bis-sitemap")
     assert stats.skipped.get("held_match") is None
     assert any("decided next run" in s for s in stats.error_samples)
+    assert stats.truncated is True        # red every night it lasts, never quiet
     assert len(_rows(tmp_path, "nl")) == 1
 
 

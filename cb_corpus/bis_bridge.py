@@ -126,7 +126,8 @@ class HeldIndex:
       owns it within Config.bis_unbridged_match_days of its date: a
       "legacy_match", skipped and listed but never stamped, so a wrong
       match is not locked in.
-    The closest candidate in date wins."""
+    A twin (same description) wins over any fallback; among fallbacks the
+    closest in date wins."""
 
     def __init__(self, cfg, describe):
         self.twin_days = cfg.bis_twin_days

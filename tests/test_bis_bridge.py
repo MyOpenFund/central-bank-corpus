@@ -814,10 +814,9 @@ def test_title_match_ignores_slug_case():
 # -- a mass download failure is loud ---------------------------------------------------
 
 @pytest.mark.parametrize("cfg_kw, rc", [
-    # 1 failure over 3 attempts (2 pages examined + 1 failed download) = 33 %
-    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.3}, 3),
-    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.4}, 0),   # not MORE than 40 %
-    ({"bis_min_failed": 2, "bis_max_failed_fraction": 0.3}, 0),   # too few to judge
+    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.4}, 3),   # 1 of 2 = 50 %
+    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.5}, 0),   # not MORE than 50 %
+    ({"bis_min_failed": 2, "bis_max_failed_fraction": 0.4}, 0),   # too few to judge
     ({}, 0),
 ])
 def test_mass_download_failure_degrades_the_run(tmp_path, monkeypatch, cfg_kw, rc):

@@ -174,7 +174,8 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
                       resolved: Iterable[tuple[str, str]] = ()):
     """`twin_of(bank, detail_url, day, speaker, title, description, pdf_url)` for
     BISSpeechIndex: (owner doc_id, "twin_page" | "legacy_match") when the
-    corpus already holds that speech, else None (kinds: bis_bridge.HeldIndex.owner).
+    corpus already holds that speech, else None. Kinds (bis_bridge.HeldIndex.owner):
+    "twin_page", "legacy_match", "held_match", "held_unreadable".
 
     - bis_bridge.HeldIndex: a held row with the same bank, speaker and
       title and, for a row holding a Drupal page, the same description;
@@ -227,21 +228,26 @@ def mass_failure(counts: dict[str, int], cfg: Config,
     or None.
 
     RunReport.finish ends `ok` as soon as one document is new, whatever
-    failed: 168 of 249 speeches failed at rc 0 on 2026-12-10. Failures are
-    the downloads that failed (`error`, content refusals included) plus the
-    speech pages that could not be fetched or decided (`detail_failures`);
-    the rate is over the pages examined plus the downloads that failed
-    (each failed download is a second attempt for its page). At least
-    Config.bis_min_failed failures that are MORE than
-    Config.bis_max_failed_fraction of that degrade the run."""
-    downloads = counts.get("error", 0)
-    failed = downloads + detail_failures
-    tried = max(examined + downloads, failed + counts.get("saved", 0))
-    if failed >= cfg.bis_min_failed and failed > cfg.bis_max_failed_fraction * tried:
-        return (f"{failed} failures ({downloads} downloads, {detail_failures} pages) "
-                f"over {tried} attempts (> {cfg.bis_max_failed_fraction:.0%}; see "
-                f"download_errors.jsonl and the run's error samples)")
-    return None
+    failed: 168 of 249 speeches failed at rc 0 on 2026-12-10. Two rates,
+    each judged alone (at least Config.bis_min_failed failures that are
+    MORE than Config.bis_max_failed_fraction):
+    - downloads: failed downloads (`error`, content refusals included) over
+      downloads tried (saved + error) -- never diluted by the pages the walk
+      re-reads every night without saving them (~91 BIS-own speeches);
+    - pages: speech pages that could not be fetched or decided over pages
+      examined."""
+    downloads, saved = counts.get("error", 0), counts.get("saved", 0)
+    examined = max(examined, detail_failures)
+    frac, floor = cfg.bis_max_failed_fraction, cfg.bis_min_failed
+    why = []
+    if downloads >= floor and downloads > frac * (downloads + saved):
+        why.append(f"{downloads} of {downloads + saved} downloads failed")
+    if detail_failures >= floor and detail_failures > frac * examined:
+        why.append(f"{detail_failures} of {examined} speech pages failed")
+    if not why:
+        return None
+    return (f"{'; '.join(why)} (> {frac:.0%}; see download_errors.jsonl and "
+            f"the run's error samples)")
 
 
 def run_bis_sitemap(since: Optional[date] = None,
