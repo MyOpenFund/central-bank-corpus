@@ -466,6 +466,11 @@ def _no_pdf_anchor(name):
     return re.sub(r'<a\s[^>]*\.pdf".*?</a>', "", html, flags=re.S)
 
 
+def _twin_page(name, url):
+    """A real page as the twin node `url` serves it: linking its own PDF."""
+    return _no_pdf_anchor(name).replace("</body>", f'<a href="{url}.pdf">PDF</a></body>')
+
+
 def _page(author, title, institution):
     return (f'<meta name="citation_title" content="{title}">'
             f'<meta name="citation_author" content="{author}">'
@@ -513,7 +518,7 @@ def _run_pages(tmp_path, monkeypatch, pages, dry_run, same_bytes=()):
 
 def test_twin_page_of_a_legacy_speech_is_skipped_and_stamped(tmp_path, monkeypatch):
     _storage(tmp_path)
-    pages = _twin_site([AU_TWIN], {AU_TWIN: _no_pdf_anchor("detail_20260730.html")})
+    pages = _twin_site([AU_TWIN], {AU_TWIN: _twin_page("detail_20260730.html", AU_TWIN)})
     counts, report, calls = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
     assert counts.get("saved") == 2                       # my + ca, not the twin
     stats = report.source("bis-sitemap")
@@ -536,7 +541,7 @@ def test_twins_between_new_drupal_pages_keep_one_row(tmp_path, monkeypatch, same
     _storage(tmp_path)
     my_twin = S + "20261120-expanding-opportunity-through-islamic-finance"
     my = S + "20261208-expanding-opportunity-through-islamic-finance"
-    pages = _twin_site([my_twin], {my_twin: _no_pdf_anchor("detail_20261208.html")})
+    pages = _twin_site([my_twin], {my_twin: _twin_page("detail_20261208.html", my_twin)})
     counts, _, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=False,
                               same_bytes={my + ".pdf", my_twin + ".pdf"} if same_pdf else ())
     assert counts.get("saved") == 2                       # my + ca
@@ -702,3 +707,154 @@ def test_adapter_c1_path_on_an_unbridged_manifest_does_not_remint_a_redated_spee
     out = pipeline.run(["au"], scope=(DocType.C1,), since=date(2026, 1, 1), dry_run=True,
                        config=Config(data_dir=tmp_path, html_to_pdf=False))
     assert out["au"].get("dry-run", 0) == 0
+
+
+# -- speeches without a PDF (2026-12-10 backfill: 168 of 249 downloads failed) --------
+
+NL = S + "20260901-everyday-work-inclusion"
+NL_TWIN = S + "20260820-everyday-work-inclusion"
+NL_HTML = (FIX / "detail_20260901.html").read_text()
+EUR_NEW = S + "20260926-digital-EURuro-game-changer-european-merchants"
+
+
+def _html_site(monkeypatch, pages, fail=()):
+    """_patch, but the NL pages are served as HTML and `fail` URLs raise."""
+    calls = _patch(monkeypatch, pages)
+    inner = Fetcher.get_bytes
+
+    def get_bytes(self, url):
+        if url in fail or any(url == f + ".pdf" for f in fail):
+            raise RuntimeError("HTTP 404")
+        if url in (NL, NL_TWIN):
+            calls.append("bytes " + url)
+            return pages[url].encode(), "text/html; charset=utf-8"
+        return inner(self, url)
+    monkeypatch.setattr(Fetcher, "get_bytes", get_bytes)
+    return calls
+
+
+def _sitemap_run(tmp_path, dry_run=False, **cfg_kw):
+    report = RunReport("central-bank-corpus", "bis-sitemap")
+    cfg = Config(data_dir=tmp_path, html_to_pdf=False, **cfg_kw)
+    counts = pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=dry_run, config=cfg,
+                                      report=report, today=date(2026, 12, 10))
+    return counts, report
+
+
+def _rows(tmp_path, bank):
+    return [r for r in iter_manifest_rows(Config(data_dir=tmp_path))
+            if r["source_code"] == bank]
+
+
+def test_html_speech_is_saved_once(tmp_path, monkeypatch):
+    _storage(tmp_path)
+    pages = _twin_site([NL], {NL: NL_HTML})
+    _html_site(monkeypatch, pages)
+    _sitemap_run(tmp_path)
+    (row,) = _rows(tmp_path, "nl")
+    assert row["document_url"] == row["source_url"] == NL
+    assert row["mime_type"] == "text/html" and row["html_path"].endswith(".html")
+    # next night: known by its page, nothing fetched
+    calls = _html_site(monkeypatch, pages)
+    _sitemap_run(tmp_path)
+    assert NL not in calls and "bytes " + NL not in calls
+    assert len(_rows(tmp_path, "nl")) == 1
+
+
+def test_html_speech_whose_render_fails_keeps_the_html(tmp_path, monkeypatch):
+    _storage(tmp_path)
+    _html_site(monkeypatch, _twin_site([NL], {NL: NL_HTML}))
+    monkeypatch.setattr("cb_corpus.storage.render_allowed", lambda *a, **k: None)
+
+    def boom(self, url, path):
+        raise RuntimeError("chrome died")
+    monkeypatch.setattr(Storage, "_render_pdf", boom)
+    pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=False,
+                             config=Config(data_dir=tmp_path), today=date(2026, 12, 10))
+    (row,) = _rows(tmp_path, "nl")
+    assert row["mime_type"] == "text/html"
+
+
+def test_twin_of_an_html_speech_is_stamped_on_its_row(tmp_path, monkeypatch):
+    """The first page's doc_id is sha1 of the PAGE, not of a <page>.pdf that
+    does not exist; and no dead <twin>.pdf is stamped."""
+    _storage(tmp_path)
+    _html_site(monkeypatch, _twin_site([NL, NL_TWIN], {NL: NL_HTML, NL_TWIN: NL_HTML}))
+    _, report = _sitemap_run(tmp_path)
+    (row,) = _rows(tmp_path, "nl")
+    assert row["source_url"] == NL and row["alt_source_urls"] == [NL_TWIN]
+    assert not any(u.endswith(".pdf") for u in row.get("alt_urls") or [])
+    assert report.source("bis-sitemap").skipped["twin_page"] == 1
+
+
+def test_bridge_reads_a_slug_with_capitals(tmp_path):
+    f = HeadFetcher({R + "r260924i.htm": Resp(301, EUR_NEW)})
+    assert resolve_legacy(f, R + "r260924i.htm")[:2] == ("resolved", EUR_NEW)
+    rec = _legacy("r260924i", "de", date(2026, 9, 24), "Burkhard Balz: The digital "
+                  "&#8364;uro - a game changer for European merchants")
+    st = _storage(tmp_path, rows=[rec])
+    res = bridge(st, f, legacy_rows(st), write=True)
+    assert res.counts["resolved"] == 1
+    assert _row(st.cfg, rec.doc_id)["alt_source_urls"] == [EUR_NEW]
+
+
+def test_title_match_ignores_slug_case():
+    from cb_corpus.bis_bridge import title_match
+    assert title_match(S + "20170407-address-launch-EUR50-banknote",
+                       "X: Address - launch of the EUR50 banknote") == 1.0
+
+
+# -- a mass download failure is loud ---------------------------------------------------
+
+@pytest.mark.parametrize("cfg_kw, rc", [
+    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.4}, 3),   # 1 of 2 = 50 %
+    ({"bis_min_failed": 1, "bis_max_failed_fraction": 0.5}, 0),   # not MORE than 50 %
+    ({"bis_min_failed": 2, "bis_max_failed_fraction": 0.4}, 0),   # too few to judge
+    ({}, 0),
+])
+def test_mass_download_failure_degrades_the_run(tmp_path, monkeypatch, cfg_kw, rc):
+    _storage(tmp_path)
+    ca = S + "20261203-canadas-monetary-policy-framework-trusted-anchor-uncertain-waters"
+    _html_site(monkeypatch, _site_pages(), fail=(ca,))
+    counts, report = _sitemap_run(tmp_path, **cfg_kw)
+    assert (counts["saved"], counts["error"]) == (1, 1)
+    assert report.finish() == rc
+
+
+@pytest.mark.parametrize("saved, error, loud", [
+    (81, 168, True), (81, 1, False), (0, 4, False), (0, 5, True), (20, 5, False),
+    (19, 5, True)])
+def test_mass_failure_rule_defaults(saved, error, loud):
+    msg = pipeline.mass_failure({"saved": saved, "error": error}, Config())
+    assert bool(msg) is loud
+
+
+@pytest.mark.parametrize("kw", [{"bis_max_failed_fraction": 0}, {"bis_min_failed": 0},
+                                {"bis_max_failed_fraction": 1.5}])
+def test_mass_failure_config_is_validated(kw):
+    with pytest.raises(ValueError, match=next(iter(kw))):
+        Config(**kw)
+
+
+def test_html_twin_of_a_legacy_row_stamps_only_the_page(tmp_path, monkeypatch):
+    """No <twin>.pdf exists: stamping it would put a 404 URL in the manifest,
+    which save() would later try as a fallback."""
+    _storage(tmp_path)
+    pages = _twin_site([AU_TWIN], {AU_TWIN: _no_pdf_anchor("detail_20260730.html")})
+    _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
+    row = _row(Config(data_dir=tmp_path), LEGACY[0].doc_id)
+    assert row["alt_source_urls"] == [AU_NEW, AU_TWIN]
+    assert row["alt_urls"] == [AU_NEW + ".pdf"]           # the bridge's own, no twin PDF
+
+
+def test_html_served_for_a_pdf_url_counts_as_a_failed_download(tmp_path, monkeypatch):
+    """A wrong PDF URL BIS answers with 200 + an HTML page is refused by the
+    content check; it must weigh on the mass-failure rule like a 404."""
+    _storage(tmp_path)
+    _patch(monkeypatch, _site_pages())
+    monkeypatch.setattr(Fetcher, "get_bytes", lambda self, url: (
+        b"<html>oops</html>" if url.endswith(".pdf") else b"<html>x</html>",
+        "text/html"))
+    counts, report = _sitemap_run(tmp_path, bis_min_failed=1)
+    assert counts["bad-content"] == 1 and counts["error"] == 1    # my's PDF; ca is HTML
+    assert report.finish() == 3

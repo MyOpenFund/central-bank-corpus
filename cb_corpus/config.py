@@ -235,6 +235,13 @@ class Config:
     # `bis-bridge --write` persists its stamps every N rows, so a stopped
     # run loses at most N requests (it is resumable: bridged rows are skipped).
     bis_bridge_flush_every: int = 500
+    # A `bis-sitemap` run whose failed downloads number at least
+    # `bis_min_failed` AND exceed this share of saved + failed ends degraded
+    # (rc 3), even with new documents (pipeline.mass_failure): on 2026-12-10,
+    # 168 of 249 speeches failed and the run read as `ok`. The floor keeps
+    # one dead PDF on a quiet night from alarming.
+    bis_max_failed_fraction: float = 0.2
+    bis_min_failed: int = 5
     render_blocked_networks: tuple[str, ...] = (
         "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
         "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4",
@@ -285,14 +292,15 @@ class Config:
                 f"Config.bis_drupal_floor must be a date, got {self.bis_drupal_floor!r}")
         for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every",
                      "bis_twin_days", "bis_unbridged_match_days",
-                     "bis_bridge_max_consecutive_errors"):
+                     "bis_bridge_max_consecutive_errors", "bis_min_failed"):
             v = getattr(self, name)
             low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days",
                                 "bis_unbridged_match_days") else 1
             if isinstance(v, bool) or not isinstance(v, int) or v < low:
                 raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
 
-        for name in ("bis_bridge_min_title_match", "bis_twin_min_match"):
+        for name in ("bis_bridge_min_title_match", "bis_twin_min_match",
+                     "bis_max_failed_fraction"):
             t = getattr(self, name)
             if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
                 raise ValueError(f"Config.{name} must be in (0, 1], got {t!r}")

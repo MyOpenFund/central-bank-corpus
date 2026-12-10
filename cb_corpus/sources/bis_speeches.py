@@ -3,14 +3,17 @@
 Since mid-2026 bis.org is a Drupal site (chantier R13). Its sitemap is a
 "Simple XML Sitemap" tree: `/sitemap.xml` (index) -> `/default/sitemap.xml`
 (index of `?page=N`) -> `<urlset>` pages of ~3.5 MB. Speeches live at
-`/speeches/YYYYMMDD-<slug>` (detail page) and `<detail>.pdf` (the PDF).
+`/speeches/YYYYMMDD-<slug>` (detail page). The page's PDF button, when
+there is one, gives the PDF (usually `<detail>.pdf`); most speeches
+published since the move have no PDF: their text is the page itself.
 
 Strategy (BISSpeechIndex.discover):
   1. Follow every <sitemapindex> entry down to the <urlset> pages.
   2. Keep dated English speech pages (`/speeches/YYYYMMDD-<slug>`).
   3. Window on the slug date, never below Config.bis_drupal_floor.
   4. Fetch the detail page: citation_* metadata (title, speaker, BIS
-     publication date), description -> institution -> bank_code, PDF link.
+     publication date), description -> institution -> bank_code, PDF
+     button. Without a PDF the record is the HTML page itself.
 
 Identity: the C1 corpus before the move holds `/review/rYYMMDDx.pdf` URLs
 (doc_id = sha1(bank|C1|url)); those rows are bridged to their new URLs by
@@ -32,7 +35,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Callable, Iterator, Optional
-from urllib.parse import urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -51,7 +54,10 @@ _REVIEW_PDF_RE = re.compile(r"^https?://[^/]+/review/r(\d{6})[a-z]?\.pdf$", re.I
 # A dated English speech page on the Drupal site. Language variants
 # (/fr/speeches/, /es/...) and listing pages (/speeches/central-bank) do not
 # match; neither does any query string.
-SPEECH_PAGE_RE = re.compile(r"^https://www\.bis\.org/speeches/(\d{8})-[a-z0-9-]+$")
+# Capitals occur: BIS writes currency signs as EUR / PS ("a-EUR2-coin").
+SPEECH_PAGE_RE = re.compile(r"^https://www\.bis\.org/speeches/(\d{8})-[A-Za-z0-9-]+$")
+# The blocks holding a speech page's action buttons (PDF, share, mail).
+_BUTTONS = ".hero-publication__buttons a[href], .publication-body__buttons a[href]"
 # A complete sitemap document ends with its closing tag (comments allowed).
 _CLOSED_RE = re.compile(r"</(?:urlset|sitemapindex)>\s*(?:<!--.*?-->\s*)*\Z", re.S)
 # Sitemap index depth cap (root -> default -> pages is 2 today).
@@ -204,7 +210,32 @@ class SpeechDetail:
     author: str
     publication_date: Optional[date]
     description: str
-    pdf_url: str
+    pdf_url: Optional[str]          # None: BIS publishes no PDF of this speech
+    #: several different PDFs behind the buttons, none of them `<page>.pdf`
+    pdf_ambiguous: bool = False
+
+
+def _speech_pdfs(soup: BeautifulSoup, detail_url: str) -> list[str]:
+    """The speech's own PDF(s) on its page, best first: `<page>.pdf` when
+    the page links it, else the BIS PDFs behind the page's buttons.
+
+    `<page>.pdf` is not assumed: 168 of the 249 speeches of the 2026-12-10
+    backfill had none (404). Checked on those 249 pages: one PDF behind the
+    buttons of 86 (5 under another slug or date), none on 163. Other PDF
+    links are annexes, slides or a related speech: never taken."""
+    def pdfs(links) -> list[str]:
+        out = []
+        for a in links:
+            url = urldefrag(urljoin(detail_url, a["href"].strip())).url
+            parts = urlsplit(url)
+            if (parts.scheme in ("http", "https") and parts.hostname == "www.bis.org"
+                    and parts.path.lower().endswith(".pdf")):
+                out.append(url)
+        return list(dict.fromkeys(out))
+    own = detail_url + ".pdf"
+    if own in pdfs(soup.select("a[href]")):
+        return [own]
+    return pdfs(soup.select(_BUTTONS))
 
 
 def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
@@ -213,7 +244,7 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
     citation_title / citation_author / citation_publication_date (BIS's
     publication date, = the slug date on the pages seen 2026-12-10), the
     description (og:description: "Speech by Mr X, Governor of the Bank of
-    Y, at ...") and the PDF, `<detail>.pdf` by construction."""
+    Y, at ...") and the speech's PDF if BIS publishes one (_speech_pdfs)."""
     soup = BeautifulSoup(html, "lxml")
     meta: dict[str, str] = {}
     for m in soup.find_all("meta"):
@@ -226,9 +257,7 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
         pub = date.fromisoformat(raw[:10]) if raw else None
     except ValueError:
         pub = None
-    # The PDF is always <page>.pdf (every page checked on 2026-12-10); a page
-    # may also link a RELATED speech's PDF, so links are not read.
-    pdf = detail_url + ".pdf"
+    pdfs = _speech_pdfs(soup, detail_url)
     title = meta.get("citation_title") or meta.get("og:title", "")
     title = re.sub(r"\s*\|\s*Bank for International Settlements$", "", title)
     return SpeechDetail(
@@ -236,7 +265,8 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
         author=meta.get("citation_author", ""),
         publication_date=pub,
         description=meta.get("description") or meta.get("og:description", ""),
-        pdf_url=pdf,
+        pdf_url=pdfs[0] if pdfs else None,
+        pdf_ambiguous=len(pdfs) > 1,
     )
 
 
@@ -327,13 +357,16 @@ class BISSpeechIndex:
         entries per slug year (smoke tests). `skip_url(pdf_url)` and
         `skip_source_url(detail_url)` short-circuit BEFORE the detail fetch
         (known speeches, incl. bridged legacy rows). `today` is for tests.
-        `twin_of(bank_code, detail_url, date, speaker, title, description)`
+        `twin_of(bank_code, detail_url, date, speaker, title, description, pdf_url)`
         returns (owner doc_id, kind) when the corpus already holds that
         speech (pipeline._held_speech_hook), else None; such a page is
         skipped and counted under `kind` ("twin_page" or "legacy_match").
         Without the hook, twins between Drupal pages are left to Storage's
         sha256 dedup. A page whose institution maps to no bank is
-        counted under `no_bank`. `max_per_year` counts only the speeches
+        counted under `no_bank`. A page with no PDF yields the page itself
+        (`document_url` = `source_url`, text/html); one whose buttons lead to
+        several PDFs yields the first and is listed under `pdf_ambiguous`.
+        `max_per_year` counts only the speeches
         examined (after the skip hooks).
 
         With `stats`, failures are isolated and recorded: a dead index or
@@ -394,23 +427,26 @@ class BISSpeechIndex:
                 continue
             day = meta.publication_date or slug_date
             hit = (twin_of(bank.code, detail_url, day, meta.author, meta.title,
-                           meta.description) if twin_of is not None else None)
+                           meta.description, meta.pdf_url)
+                   if twin_of is not None else None)
             if hit is not None:
                 owner, kind = hit
                 if stats is not None:
                     stats.record_skip(kind, f"{detail_url} ~ {owner}")
                 continue
+            if meta.pdf_ambiguous and stats is not None:
+                stats.record_skip("pdf_ambiguous", f"{detail_url} ~ {meta.pdf_url}")
             title = f"{meta.author}: {meta.title}" if meta.author and meta.title \
                 else (meta.title or detail_url)
             yield DocRecord(
                 bank_code=bank.code,
                 doc_type=DocType.C1,
                 title=title,
-                document_url=meta.pdf_url,
+                document_url=meta.pdf_url or detail_url,
                 source_url=detail_url,
                 date=day,
                 provenance="bis_index",
-                mime_type="application/pdf",
+                mime_type="application/pdf" if meta.pdf_url else "text/html",
                 date_precision="day",    # BIS publication date (YYYYMMDD slug)
             )
 

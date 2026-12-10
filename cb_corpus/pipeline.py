@@ -170,9 +170,9 @@ def run(bank_codes: Optional[Iterable[str]] = None,
 
 def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional[date],
                       banks: Optional[Iterable[str]] = None,
-                      stamps: Optional[dict[str, list[str]]] = None,
+                      stamps: Optional[dict[str, list[tuple[str, Optional[str]]]]] = None,
                       resolved: Iterable[tuple[str, str]] = ()):
-    """`twin_of(bank, detail_url, day, speaker, title, description)` for
+    """`twin_of(bank, detail_url, day, speaker, title, description, pdf_url)` for
     BISSpeechIndex: (owner doc_id, "twin_page" | "legacy_match") when the
     corpus already holds that speech, else None.
 
@@ -180,8 +180,8 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
       title and, for a row holding a Drupal page, the same description;
     - within the walk: a second page of the same bank with the same
       description (two Drupal nodes of one speech) is a twin of the first.
-    A "twin_page" hit is remembered in `stamps` (owner doc_id -> [page
-    URLs]) when given; a "legacy_match" never is (no description to check).
+    A "twin_page" hit is remembered in `stamps` (owner doc_id -> [(page
+    URL, PDF URL or None)]) when given; a "legacy_match" never is (no description to check).
     """
     cache: dict[str, Optional[str]] = {}
 
@@ -199,23 +199,39 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
                            banks=set(banks) if banks else None))
     for doc_id, detail in resolved:      # this run's bridge (dry run: not stamped)
         idx.add_page(doc_id, detail)
-    first_by_desc: dict[tuple[str, str], str] = {}
+    # (bank, description) -> (page, doc_id) of the first page walked
+    first_by_desc: dict[tuple[str, str], tuple[str, str]] = {}
 
     def twin_of(bank: str, detail_url: str, day, speaker: str, title: str,
-                description: str):
+                description: str, pdf_url: Optional[str] = None):
         hit = idx.owner(bank, day, speaker, title, description)
         if hit is None:
             key = (bank, norm_description(description))
             if not key[1]:
                 return None
-            first = first_by_desc.setdefault(key, detail_url)
+            first, first_id = first_by_desc.setdefault(
+                key, (detail_url, compute_doc_id(bank, DocType.C1, pdf_url or detail_url)))
             if first == detail_url:
                 return None
-            hit = (compute_doc_id(bank, DocType.C1, first + ".pdf"), "twin_page")
+            hit = (first_id, "twin_page")
         if hit[1] == "twin_page" and stamps is not None:
-            stamps.setdefault(hit[0], []).append(detail_url)
+            stamps.setdefault(hit[0], []).append((detail_url, pdf_url))
         return hit
     return twin_of
+
+
+def mass_failure(counts: dict[str, int], cfg: Config) -> Optional[str]:
+    """Why a `bis-sitemap` save batch must not read as a clean run, or None.
+
+    RunReport.finish ends `ok` as soon as one document is new, whatever
+    failed: 168 of 249 speeches failed at rc 0 on 2026-12-10. At least
+    Config.bis_min_failed failures that are MORE than
+    Config.bis_max_failed_fraction of saved + failed degrade the run."""
+    failed, tried = counts.get("error", 0), counts.get("error", 0) + counts.get("saved", 0)
+    if failed >= cfg.bis_min_failed and failed > cfg.bis_max_failed_fraction * tried:
+        return (f"{failed} of {tried} downloads failed (> "
+                f"{cfg.bis_max_failed_fraction:.0%}, see download_errors.jsonl)")
+    return None
 
 
 def run_bis_sitemap(since: Optional[date] = None,
@@ -274,7 +290,7 @@ def run_bis_sitemap(since: Optional[date] = None,
     # corpus holds: a twin node, or the page of a legacy row whose redirect
     # is gone or wrong (_held_speech_hook). Twins are stamped (page + PDF)
     # on their owner when writing; legacy matches are only listed.
-    twin_stamps: dict[str, list[str]] = {}
+    twin_stamps: dict[str, list[tuple[str, Optional[str]]]] = {}
     span = max(cfg.bis_bridge_margin_days, cfg.bis_twin_days, cfg.bis_unbridged_match_days)
     twin_of = _held_speech_hook(storage, cfg, fetcher, start - timedelta(days=span),
                                 only_banks, twin_stamps, res.resolved_rows)
@@ -288,9 +304,14 @@ def run_bis_sitemap(since: Optional[date] = None,
     counts = storage.save_many(recs, dry_run=dry_run, label="bis-sitemap")
     if twin_stamps and not dry_run:
         storage.stamp_alt_urls(
-            {d: [u + ".pdf" for u in urls] for d, urls in twin_stamps.items()},
-            twin_stamps)
+            {d: [pdf for _, pdf in hits if pdf] for d, hits in twin_stamps.items()},
+            {d: [page for page, _ in hits] for d, hits in twin_stamps.items()})
     if stats is not None: stats.record_saved_counts(counts)
+    failure = mass_failure(counts, cfg)
+    if failure:
+        print(f"bis-sitemap: {failure}", file=sys.stderr, flush=True)
+        if report is not None:
+            report.degrade(f"bis-sitemap: {failure}")
     return counts
 
 
