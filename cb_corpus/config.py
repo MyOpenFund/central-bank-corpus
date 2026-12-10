@@ -5,6 +5,7 @@ import ipaddress
 import os
 import sys
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -187,6 +188,53 @@ class Config:
     # Blocks the private network rather than allowlisting domains, which
     # would not scale to crawlers of many sites. CIDR strings; an invalid
     # entry is rejected with a ValueError.
+    # BIS speeches on the 2026 Drupal site (chantier R13). BIS moved every
+    # speech from /review/rYYMMDDx.pdf to /speeches/YYYYMMDD-<slug> and
+    # re-dated many of them (+0 to 29 days). The C1 corpus keeps the old
+    # /review/ URLs (doc_id = sha1(bank|C1|url)), so the Drupal walker
+    # never emits a speech whose slug date is before `bis_drupal_floor`:
+    # older speeches stay owned by their legacy rows, and a `sync full`
+    # (no `since`) cannot mint 17k duplicates. Legacy rows dated on or after
+    # `floor - bis_bridge_margin_days` are "bridged" before the walk (their
+    # old .htm 301s to the new page, which is stamped on the row as
+    # alt_source_urls / alt_urls; see cb_corpus/bis_bridge.py), so a speech
+    # BIS re-dated past the floor is still recognised as known.
+    bis_drupal_floor: date = date(2026, 6, 1)
+    bis_bridge_margin_days: int = 60
+    # The Drupal sitemap's newest dated speech must be at most this many
+    # days old, or the walk records a truncation (rc 3): BIS publishes every
+    # working day, so a month of silence means the layout changed again.
+    # Judged on the whole sitemap, not on the run's window.
+    bis_fresh_days: int = 30
+    # Recognising a speech already held on a Drupal page the URL indexes do
+    # not know (bis_bridge.HeldIndex): BIS serves some speeches under two
+    # /speeches/ nodes (20260617- and 20260701-new-landscape-...), and some
+    # legacy rows cannot be bridged (redirect gone or to another speech).
+    # Candidates need the same bank, speaker and title: content words
+    # overlapping at least `bis_twin_min_match` (Jaccard, stopwords out,
+    # digits kept). A held Drupal page within `bis_twin_days` of the page
+    # must ALSO have the same description (speaker, event, place, delivery
+    # date: shared by twins, different between same-title speeches) -> a
+    # twin, stamped on the row when writing. A legacy row with no page
+    # owns a page within `bis_unbridged_match_days` of its date (BIS
+    # re-dated speeches by -45..+29 d) -> skipped and listed, never stamped.
+    bis_twin_days: int = 60
+    bis_unbridged_match_days: int = 45
+    bis_twin_min_match: float = 0.8
+    # BIS redirects some legacy pages to ANOTHER speech (r260730s, Bailey
+    # 2026 -> a 2013 page, seen 2026-12-10). A redirect is only stamped when
+    # at least this share of the new page's slug words appear in the legacy
+    # row's title (real 2026 redirects score 0.8-1.0, the wrong one 0.33)
+    # and its slug date is within a year of the row's date; else the row is
+    # a `mismatch` (listed, not stamped). This score only validates a
+    # redirect target; ownership without a redirect is HeldIndex's job.
+    bis_bridge_min_title_match: float = 0.5
+    # After this many consecutive bridge errors (BIS throttling or down) no
+    # further request is sent in the run; the rest count as errors (rc 3).
+    bis_bridge_max_consecutive_errors: int = 20
+    # `bis-bridge --write` persists its stamps every N rows, so a stopped
+    # run loses at most N requests (it is resumable: bridged rows are skipped).
+    bis_bridge_flush_every: int = 500
     render_blocked_networks: tuple[str, ...] = (
         "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
         "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4",
@@ -231,6 +279,23 @@ class Config:
                 f"Config.render_blocked_networks: invalid network in "
                 f"{self.render_blocked_networks!r}: {exc}") from None
         self.render_blocked_networks = nets
+
+        if not isinstance(self.bis_drupal_floor, date):
+            raise ValueError(
+                f"Config.bis_drupal_floor must be a date, got {self.bis_drupal_floor!r}")
+        for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every",
+                     "bis_twin_days", "bis_unbridged_match_days",
+                     "bis_bridge_max_consecutive_errors"):
+            v = getattr(self, name)
+            low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days",
+                                "bis_unbridged_match_days") else 1
+            if isinstance(v, bool) or not isinstance(v, int) or v < low:
+                raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
+
+        for name in ("bis_bridge_min_title_match", "bis_twin_min_match"):
+            t = getattr(self, name)
+            if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
+                raise ValueError(f"Config.{name} must be in (0, 1], got {t!r}")
 
         m = self.min_pdf_bytes
         if isinstance(m, bool) or not isinstance(m, int) or m < 0:

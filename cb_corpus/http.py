@@ -160,10 +160,14 @@ class Fetcher:
                 time.sleep(2 ** attempt)
         raise RuntimeError(f"GET bytes failed after retries: {url}") from last_exc
 
-    def head(self, url: str) -> requests.Response:
+    def head(self, url: str, *, allow_redirects: bool = True) -> requests.Response:
+        """One throttled HEAD (no retry). `allow_redirects=False` returns
+        the redirect itself (status + Location), e.g. to learn where BIS
+        moved a legacy speech page (bis_bridge.resolve_legacy)."""
         host = host_of(url)
         self._throttle(host)
-        return self.session.head(url, timeout=self.cfg.timeout, allow_redirects=True)
+        return self.session.head(url, timeout=self.cfg.timeout,
+                                 allow_redirects=allow_redirects)
 
     def exists(self, url: str) -> bool:
         try:

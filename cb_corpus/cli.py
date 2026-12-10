@@ -3,6 +3,7 @@
   list-banks                       show the 63 target banks
   discover [--banks us,ecb] [--types A3,F1] [--since 2015-01-01] [--download]
   bis-sitemap [--years 2024-2025] [--banks gb,jp] [--download] [--max-per-year N]
+  bis-bridge [--years 1997-2026] [--banks gb,jp] [--write]
   report   [--years 2015-2025] [--banks ...] [--csv path]
 """
 from __future__ import annotations
@@ -19,7 +20,7 @@ from .completeness import build_matrix, export_csv, summarize
 from .config import Config
 from .models import ContractRowError, LegacyKeyError
 from .convert import convert_existing
-from .pipeline import (run, run_bis_sitemap, run_repec,
+from .pipeline import (run, run_bis_bridge, run_bis_sitemap, run_repec,
                        reindex_bis_from_disk, reindex_native_from_disk)
 from .retry_html import retry_failed
 from .runreport import RunReport
@@ -29,7 +30,7 @@ from .vocabulary import write_vocabulary
 # Work commands that build a RunReport, feed it through the pipeline, and
 # ALWAYS write it (even on crash) before returning the doctrine exit code.
 # Non-work commands (list-banks, dry tables, migrations, ...) are unaffected.
-REPORTING_CMDS = {"discover", "bis-sitemap", "repec"}
+REPORTING_CMDS = {"discover", "bis-sitemap", "bis-bridge", "repec"}
 
 
 def _runs_path() -> Path:
@@ -122,6 +123,15 @@ def _main(argv: list[str] | None) -> int:
     b.add_argument("--download", action="store_true")
     b.add_argument("--max-per-year", type=int, default=None,
                    help="cap entries per year (smoke-test only)")
+
+    bb = sub.add_parser("bis-bridge",
+                        help="One-shot: stamp each legacy /review/ C1 speech row with "
+                             "its new BIS Drupal page and PDF (alt URLs, doc_id "
+                             "unchanged). Resumable; dry-run unless --write.")
+    bb.add_argument("--years", default="", help="YYYY or YYYY-YYYY (row date)")
+    bb.add_argument("--banks", default="", help="restrict to bank codes")
+    bb.add_argument("--write", action="store_true",
+                    help="stamp the rows (default: dry-run, counts and CSV only)")
 
     rp = sub.add_parser("repec",
                         help="Discover/download RePEc working papers (D1/D2) with "
@@ -404,6 +414,16 @@ def _main(argv: list[str] | None) -> int:
                     report=report,
                 )
                 print("bis-sitemap:", counts)
+
+            elif args.cmd == "bis-bridge":
+                years = _years(args.years) if args.years else None
+                counts = run_bis_bridge(
+                    write=args.write,
+                    years=(min(years), max(years)) if years else None,
+                    banks=set(banks) if banks else None,
+                    report=report,
+                )
+                print("bis-bridge:", counts)
 
             elif args.cmd == "repec":
                 results = run_repec(bank_codes=banks, dry_run=not args.download,

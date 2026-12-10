@@ -83,18 +83,16 @@ def test_rba_decisions_and_minutes_state_day_precision():
 
 
 def test_bis_speeches_state_day_precision():
-    from cb_corpus.sources.bis_speeches import BISSpeechIndex, parse_year_sitemap
-    index = ('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-             '<sitemap><loc>https://www.bis.org/sitemap_documents_2024.xml</loc></sitemap>'
-             '</sitemapindex>')
-    year = ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-            '<url><loc>https://www.bis.org/review/r240115a.pdf</loc></url></urlset>')
-    assert parse_year_sitemap(year), "fixture must expose one speech"
-    detail = ('<html><head><meta property="og:title" content="A speech">'
-              '<meta property="og:description" content="Speech by X, Governor of the '
+    from cb_corpus.sources.bis_speeches import BISSpeechIndex
+    page = ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'
+            'https://www.bis.org/speeches/20261208-a-speech</loc></url></urlset>')
+    detail = ('<html><head><meta name="citation_title" content="A speech">'
+              '<meta name="citation_publication_date" content="2026-12-08">'
+              '<meta name="description" content="Speech by X, Governor of the '
               'Bank of England, in London."></head></html>')
-    f = _Pages({"documents_2024": year, "sitemap": index, "r240115a": detail})
-    recs = list(BISSpeechIndex(f).discover())
+    # dict order matters: _Pages matches the first key contained in the URL
+    f = _Pages({"20261208-a-speech": detail, "sitemap.xml": page})
+    recs = list(BISSpeechIndex(f).discover(today=date(2026, 12, 10)))
     assert recs and all(r.date_precision == "day" for r in recs)
 
 
