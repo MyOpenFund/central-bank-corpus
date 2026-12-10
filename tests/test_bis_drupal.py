@@ -123,17 +123,60 @@ def test_parse_detail_meta_real_page():
     assert m.pdf_url == MY + ".pdf"
 
 
-def test_parse_detail_meta_pdf_falls_back_to_detail_plus_pdf():
-    m = parse_detail_meta(DETAIL_CA, CA)
-    assert m.pdf_url == CA + ".pdf"
-    assert m.publication_date == date(2026, 12, 3)
+# Pages saved 2026-12-10 after the first backfill: 168 of 249 `<page>.pdf` were 404.
+CHAIN = S + "20260915-central-banks-on-chain"
+HTML_ONLY = S + "20260901-everyday-work-inclusion"
+ANNEX = S + "20260928-we-are-raising-policy-rate-dampen-inflation"
+CAPS = S + ("20260907-speech-launch-a-EUR2-commemorative-circulating-coin-mark-"
+            "irelands-presidency-council-european-union")
+DETAIL_CHAIN = (FIX / "detail_20260915.html").read_text()
+DETAIL_HTML = (FIX / "detail_20260901.html").read_text()
+DETAIL_ANNEX = (FIX / "detail_20260928.html").read_text()
+DETAIL_CAPS = (FIX / "detail_20260907.html").read_text()
 
 
-def test_pdf_is_the_page_own_pdf_even_if_another_speech_pdf_is_linked_first():
-    """Review finding 8: a related speech's PDF listed before the page's own."""
+def test_pdf_is_the_page_button_even_under_another_slug():
+    assert parse_detail_meta(DETAIL_CHAIN, CHAIN).pdf_url == \
+        S + "20260915-central-banks-chain.pdf"
+
+
+def test_page_without_pdf_button_has_no_pdf():
+    m = parse_detail_meta(DETAIL_HTML, HTML_ONLY)
+    assert m.pdf_url is None and m.title == "The everyday work of inclusion"
+
+
+def test_annex_or_related_pdf_is_never_taken():
+    assert "introduction-press-conference-september-2026.pdf" in DETAIL_ANNEX
+    assert parse_detail_meta(DETAIL_ANNEX, ANNEX).pdf_url is None
     html = DETAIL_CA.replace("<body></body>", '<body><a href="/speeches/'
                              '20261201-other-speech.pdf">related</a></body>')
-    assert parse_detail_meta(html, CA).pdf_url == CA + ".pdf"
+    assert parse_detail_meta(html, CA).pdf_url is None
+
+
+def _buttons(*hrefs):
+    links = "".join(f'<a href="{h}">PDF</a>' for h in hrefs)
+    return DETAIL_CA.replace("<body></body>", '<body><div class='
+                             f'"hero-publication__buttons">{links}</div></body>')
+
+
+@pytest.mark.parametrize("href, want", [
+    ("/speeches/20261203-x.pdf", S + "20261203-x.pdf"),             # made absolute
+    ("/speeches/20261203-x.pdf?v=2#page=1", S + "20261203-x.pdf?v=2"),
+    ("https://example.org/x.pdf", None),                            # not BIS
+    ("#", None),
+])
+def test_button_href_is_resolved_and_must_be_a_bis_pdf(href, want):
+    assert parse_detail_meta(_buttons(href), CA).pdf_url == want
+
+
+def test_two_button_pdfs_keep_one_and_list_the_page():
+    other, own = "/speeches/20261203-other.pdf", CA + ".pdf"
+    assert parse_detail_meta(_buttons(other, own), CA).pdf_url == own
+    html = _buttons(other, "/speeches/20261203-third.pdf")
+    f = FakeFetcher(_site(**{CA: html}))
+    recs, stats = _discover(f, only_banks={"ca"})
+    assert recs[0].document_url == S + "20261203-other.pdf"
+    assert CA in stats.skip_samples["pdf_ambiguous"][0]
 
 
 # -- discovery -----------------------------------------------------------------
@@ -227,6 +270,36 @@ def test_dead_detail_page_is_a_fetch_error_not_truncated():
     recs, stats = _discover(f)
     assert {r.bank_code for r in recs} == {"my", "au", "us"}
     assert stats.fetch_errors == 1 and stats.truncated is False
+
+
+def _with_pages(**pages):
+    """_site() whose last sitemap page also lists `pages`."""
+    blocks = "".join(f"<url><loc>{u}</loc></url>" for u in pages)
+    return _site(**{DEF + "?page=4": PAGE.replace("</urlset>", blocks + "</urlset>"),
+                    **pages})
+
+
+def test_html_only_speech_is_recorded_as_its_page():
+    recs, stats = _discover(FakeFetcher(_with_pages(**{HTML_ONLY: DETAIL_HTML})),
+                            only_banks={"nl"})
+    (r,) = recs
+    assert r.document_url == r.source_url == HTML_ONLY
+    assert r.mime_type == "text/html" and r.date == date(2026, 9, 1)
+    assert r.title == "Olaf Sleijpen: The everyday work of inclusion"
+    assert stats.fetch_errors == 0 and not stats.skipped.get("pdf_ambiguous")
+
+
+def test_known_html_speech_is_not_fetched_again():
+    f = FakeFetcher(_with_pages(**{HTML_ONLY: DETAIL_HTML}))
+    _discover(f, skip_source_url=lambda u: u == HTML_ONLY)
+    assert HTML_ONLY not in f.calls
+
+
+def test_slug_with_capitals_is_walked():
+    """BIS writes EUR/PS for the currency signs; the page was dropped silently."""
+    assert speech_slug_date(CAPS) == date(2026, 9, 7)
+    recs, _ = _discover(FakeFetcher(_with_pages(**{CAPS: DETAIL_CAPS})), only_banks={"ie"})
+    assert [r.source_url for r in recs] == [CAPS]
 
 
 # -- fail loud (scope a) -------------------------------------------------------

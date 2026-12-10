@@ -59,7 +59,7 @@ def title_match(speech_url: str, title: str) -> float:
     tail = speech_slug_tail(speech_url)
     if not tail:
         return 0.0
-    slug = {w for w in tail.split("-") if w}
+    slug = {w for w in tail.lower().split("-") if w}
     if not slug:
         return 0.0
     words = _words(title.split(": ", 1)[-1])

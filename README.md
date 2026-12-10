@@ -21,7 +21,10 @@ no machine-translated or model-generated text.
 
 - **BIS speech index** (`sources/bis_speeches.py`) → speeches (C1) for all 63 banks from the
   BIS Drupal XML sitemap (`/sitemap.xml` → paged `/default/sitemap.xml?page=N`, speeches at
-  `/speeches/YYYYMMDD-<slug>`, since mid-2026); keeps the **original PDF**. The walker never
+  `/speeches/YYYYMMDD-<slug>`, since mid-2026); keeps the **original PDF** (the page's PDF
+  button) or, for the many speeches BIS now publishes without one, the **HTML page** itself.
+  More than `Config.bis_max_failed_fraction` (20 %) failed downloads, and at least
+  `Config.bis_min_failed` (5), end the run at rc `3`. The walker never
   goes below `Config.bis_drupal_floor` (2026-06-01): older speeches stay under their legacy
   `/review/rYYMMDDx.pdf` rows (BIS 301s those URLs to the new pages, often re-dated), which
   `bis-sitemap` bridges to the new URLs first (`bis_bridge.py`: `alt_source_urls`/`alt_urls`,

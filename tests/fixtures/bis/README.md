@@ -11,3 +11,7 @@ repo does not carry 13 MB of sitemap:
 | `sitemap_page_nonspeech_excerpt.xml` | `https://www.bis.org/default/sitemap.xml?page=1` (3.5 MB) | 2 real `<url>` blocks: the `/speeches/central-bank` listing page and a media release |
 | `detail_20261208.html` | `https://www.bis.org/speeches/20261208-expanding-opportunity-through-islamic-finance` | real `<head>` + the body's PDF anchor only |
 | `detail_20260730.html` | `https://www.bis.org/speeches/20260730-additional-monetary-policy-tools-reflections-and-new-framework` | same; a migrated speech (old `/review/r260701f`, re-dated by BIS) |
+| `detail_20260915.html` | `https://www.bis.org/speeches/20260915-central-banks-on-chain` | real `<meta>`, button blocks (share scripts removed) and first paragraph; PDF button under another slug (`…-central-banks-chain.pdf`) |
+| `detail_20260901.html` | `https://www.bis.org/speeches/20260901-everyday-work-inclusion` | same trim; no PDF button: the speech exists only as this page |
+| `detail_20260928.html` | `https://www.bis.org/speeches/20260928-we-are-raising-policy-rate-dampen-inflation` | same trim + the link card to an annex (slides): no PDF button |
+| `detail_20260907.html` | `https://www.bis.org/speeches/20260907-speech-launch-a-EUR2-commemorative-circulating-coin-mark-irelands-presidency-council-european-union` | same trim; capitals in the slug, no PDF button |
