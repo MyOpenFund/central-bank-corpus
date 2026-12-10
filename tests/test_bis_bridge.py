@@ -85,7 +85,35 @@ def _row(cfg, doc_id):
     return next(r for r in iter_manifest_rows(cfg) if r["doc_id"] == doc_id)
 
 
+@pytest.fixture(autouse=True)
+def _no_backoff(monkeypatch):
+    monkeypatch.setattr("cb_corpus.bis_bridge.time.sleep", lambda s: None)
+
+
 # -- unit ----------------------------------------------------------------------
+
+def test_resolve_legacy_retries_transient_errors():
+    """2026-12-10 real dry-run: one read timeout among 257 requests held the
+    whole Aug-Oct backfill back (overlap guard). A transient error is retried."""
+    class Flaky(HeadFetcher):
+        def __init__(self, answers):
+            super().__init__({})
+            self.answers = list(answers)
+
+        def head(self, url, *, allow_redirects=True):
+            self.calls.append(url)
+            val = self.answers.pop(0)
+            if isinstance(val, Exception):
+                raise val
+            return val
+    f = Flaky([TimeoutError("read timed out"), Resp(502), Resp(301, AU_NEW)])
+    assert resolve_legacy(f, R + "x.htm", retries=3)[:2] == ("resolved", AU_NEW)
+    assert len(f.calls) == 3
+    f = Flaky([Resp(503)] * 3)
+    assert resolve_legacy(f, R + "x.htm", retries=3)[0] == "error" and len(f.calls) == 3
+    f = Flaky([Resp(404)])
+    assert resolve_legacy(f, R + "x.htm", retries=3)[0] == "not_found" and len(f.calls) == 1
+
 
 def test_resolve_legacy_statuses():
     f = HeadFetcher({**HEADS,

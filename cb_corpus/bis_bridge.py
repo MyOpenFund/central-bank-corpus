@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Iterable, Iterator, Optional
@@ -71,27 +72,35 @@ def legacy_rows(storage: Storage, *, min_date: Optional[date] = None,
             yield row
 
 
-def resolve_legacy(fetcher, htm_url: str) -> tuple[str, Optional[str], str]:
+def resolve_legacy(fetcher, htm_url: str, retries: int = 1) -> tuple[str, Optional[str], str]:
     """Ask BIS where a legacy page went: (status, new detail URL, info).
 
     status: "resolved" (a redirect to a dated /speeches/ page), "not_found"
     (404/410), "other_status" (any other answer, incl. a redirect elsewhere)
-    or "error" (5xx, network: worth a retry)."""
-    try:
-        r = fetcher.head(htm_url, allow_redirects=False)
-    except Exception as exc:  # noqa: BLE001 - reported, the caller decides
-        return "error", None, f"{type(exc).__name__}: {exc}"[:200]
-    code = r.status_code
-    if code in _REDIRECTS:
-        loc = urljoin(htm_url, r.headers.get("Location", "")).split("?", 1)[0]
-        if speech_slug_date(loc) is not None:
-            return "resolved", loc, str(code)
-        return "other_status", None, f"{code} -> {loc}"[:200]
-    if code in (404, 410):
-        return "not_found", None, str(code)
-    if code >= 500:
-        return "error", None, str(code)
-    return "other_status", None, str(code)
+    or "error" (5xx, network). An error is retried up to `retries` attempts
+    in all, with backoff 1 s, 2 s, ... (the HEAD itself never retries)."""
+    status, info = "error", ""
+    for attempt in range(max(1, retries)):
+        if attempt:
+            time.sleep(2 ** (attempt - 1))
+        try:
+            r = fetcher.head(htm_url, allow_redirects=False)
+        except Exception as exc:  # noqa: BLE001 - retried, then reported
+            info = f"{type(exc).__name__}: {exc}"[:200]
+            continue
+        code = r.status_code
+        if code in _REDIRECTS:
+            loc = urljoin(htm_url, r.headers.get("Location", "")).split("?", 1)[0]
+            if speech_slug_date(loc) is not None:
+                return "resolved", loc, str(code)
+            return "other_status", None, f"{code} -> {loc}"[:200]
+        if code in (404, 410):
+            return "not_found", None, str(code)
+        if code >= 500:
+            info = str(code)
+            continue
+        return "other_status", None, str(code)
+    return status, None, info
 
 
 @dataclass
@@ -127,7 +136,8 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
         if is_bridged(row):
             res.counts["already_bridged"] += 1
             continue
-        status, detail, info = resolve_legacy(fetcher, row["source_url"])
+        status, detail, info = resolve_legacy(fetcher, row["source_url"],
+                                              retries=storage.cfg.max_retries)
         if status == "resolved":
             res.counts["resolved"] += 1
             res.detail_urls.add(normalize_url(detail))
