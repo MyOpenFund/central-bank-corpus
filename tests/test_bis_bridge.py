@@ -166,7 +166,18 @@ def test_redirect_to_an_unreadable_speech_page_is_loud(location):
     """Review finding 6: a redirect that reaches /speeches/ but does not
     parse must not pass as a quiet other_status."""
     f = HeadFetcher({R + "x.htm": Resp(301, location)})
-    assert resolve_legacy(f, R + "x.htm")[0] == "error"
+    assert resolve_legacy(f, R + "x.htm", retries=3)[0] == "unreadable"
+    assert len(f.calls) == 1                      # permanent: not retried
+
+
+def test_circuit_breaker_stops_requests_after_consecutive_errors(tmp_path):
+    """Second review M2: a blocked 17.8k-row run must not send ~6 HEADs a row."""
+    st = _storage(tmp_path, bis_bridge_max_consecutive_errors=2)
+    f = HeadFetcher({u: Resp(429) for u in HEADS})
+    res = bridge(st, f, legacy_rows(st), write=True)
+    assert res.counts["errors"] == 4
+    assert len(f.calls) == 2 * st.cfg.max_retries     # then no more request
+    assert any("consecutive errors" in u["detail"] for u in res.unresolved)
 
 
 def test_is_bridged_needs_the_new_pdf_too():
@@ -193,7 +204,7 @@ def test_bridge_write_stamps_resolved_rows_only(tmp_path):
     f = HeadFetcher()
     res = bridge(st, f, legacy_rows(st, min_date=date(2026, 4, 2)), write=True)
     assert res.counts == {"resolved": 2, "already_bridged": 0, "not_found": 1,
-                          "other_status": 0, "mismatch": 0, "errors": 0}
+                          "other_status": 0, "mismatch": 0, "unreadable": 0, "errors": 0}
     au = _row(st.cfg, LEGACY[0].doc_id)
     assert au["alt_source_urls"] == [AU_NEW]
     assert au["alt_urls"] == [AU_NEW + ".pdf"]
@@ -400,7 +411,7 @@ def test_run_bis_bridge_writes_csv_report_and_rc(tmp_path, monkeypatch):
     report = RunReport("central-bank-corpus", "bis-bridge")
     counts = pipeline.run_bis_bridge(write=True, config=cfg, report=report)
     assert counts == {"resolved": 2, "already_bridged": 0, "not_found": 1,
-                      "other_status": 0, "mismatch": 0, "errors": 1}
+                      "other_status": 0, "mismatch": 0, "unreadable": 0, "errors": 1}
     with open(cfg.reports_dir / "bis_bridge_unresolved.csv") as fh:
         rows = list(csv.DictReader(fh))
     assert {r["status"] for r in rows} == {"not_found", "error"}
@@ -428,7 +439,7 @@ def test_cli_bis_bridge_is_a_reporting_command(tmp_path, monkeypatch):
     def fake(**kw):
         seen.update(kw)
         return {"resolved": 0, "already_bridged": 0, "not_found": 0,
-                "other_status": 0, "mismatch": 0, "errors": 0}
+                "other_status": 0, "mismatch": 0, "unreadable": 0, "errors": 0}
     monkeypatch.setattr(cli, "run_bis_bridge", fake)
     assert cli.main(["bis-bridge", "--years", "2024-2025", "--banks", "gb"]) == 0
     assert seen["write"] is False and seen["years"] == (2024, 2025)
@@ -516,16 +527,18 @@ def test_twin_page_of_a_legacy_speech_is_skipped_and_stamped(tmp_path, monkeypat
     assert report2.source("bis-sitemap").skipped.get("twin_page") is None
 
 
-def test_twins_between_drupal_pages_go_through_the_sha256_dedup(tmp_path, monkeypatch):
-    """Two Drupal nodes of one speech serve the same PDF bytes (checked on
-    the real 20260617/20260701-new-landscape pair): one row, the other
-    URL stamped on it, nothing guessed from metadata."""
+@pytest.mark.parametrize("same_pdf", [True, False])
+def test_twins_between_new_drupal_pages_keep_one_row(tmp_path, monkeypatch, same_pdf):
+    """Two Drupal nodes of one speech share their description (checked on
+    the real new-landscape and winter-olympics pairs) and, on the pair
+    measured, their PDF bytes. The walk keeps the first page; the second is
+    stamped on it -- also if the PDFs differ by a byte (second review I3)."""
     _storage(tmp_path)
     my_twin = S + "20261120-expanding-opportunity-through-islamic-finance"
     my = S + "20261208-expanding-opportunity-through-islamic-finance"
     pages = _twin_site([my_twin], {my_twin: _no_pdf_anchor("detail_20261208.html")})
     counts, _, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=False,
-                              same_bytes={my + ".pdf", my_twin + ".pdf"})
+                              same_bytes={my + ".pdf", my_twin + ".pdf"} if same_pdf else ())
     assert counts.get("saved") == 2                       # my + ca
     rows = [r for r in iter_manifest_rows(Config(data_dir=tmp_path))
             if r["source_code"] == "my"]
@@ -545,16 +558,41 @@ def test_same_title_other_speaker_is_not_a_twin(tmp_path, monkeypatch):
     assert report.source("bis-sitemap").skipped.get("twin_page") is None
 
 
-def test_same_speaker_same_title_outside_the_span_is_not_a_twin(tmp_path, monkeypatch):
-    """ECB press conferences: one speaker, one title, every six weeks."""
+def test_same_speaker_same_title_other_event_is_not_a_twin(tmp_path, monkeypatch):
+    """Second review I1: same speaker, same title, 13 days from the row's
+    bridged page (ECB press conferences, BoJ regional speeches): only the
+    description (event, place, delivery date) tells them apart."""
     _storage(tmp_path)
-    later = S + "20260910-additional-monetary-policy-tools-reflections-and-new-framework"
+    later = S + "20260812-additional-monetary-policy-tools-reflections-and-new-framework"
     html = _no_pdf_anchor("detail_20260730.html").replace(
-        'content="2026-07-30"', 'content="2026-09-10"')
+        'content="2026-07-30"', 'content="2026-08-12"').replace(
+        "Sydney, 29 June 2026", "Melbourne, 10 August 2026")
     pages = _twin_site([later], {later: html})
-    counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=True)
-    assert counts.get("dry-run") == 3          # 42 days after the bridged 07-30 page
+    counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
+    assert counts.get("saved") == 3                       # my, ca, the new speech
     assert report.source("bis-sitemap").skipped.get("twin_page") is None
+    assert _row(Config(data_dir=tmp_path), LEGACY[0].doc_id)["alt_urls"] == [AU_NEW + ".pdf"]
+
+
+def test_closest_held_row_wins(tmp_path, monkeypatch):
+    """Second review I1: two held rows qualify; the page goes to the closer one."""
+    rows = LEGACY + [_legacy("r260715a", "au", date(2026, 7, 15), LEGACY[0].title)]
+    _storage(tmp_path, rows=rows)
+    heads = {**HEADS, R + "r260715a.htm": Resp(404)}
+    near = S + "20260716-additional-monetary-policy-tools-reflections-and-new-framework"
+    html = _no_pdf_anchor("detail_20260730.html").replace(
+        'content="2026-07-30"', 'content="2026-07-16"')
+    pages = _twin_site([near], {near: html})
+    calls = _patch(monkeypatch, pages)
+    hf = HeadFetcher(heads)
+    monkeypatch.setattr(Fetcher, "head", lambda self, url, allow_redirects=True:
+                        hf.head(url, allow_redirects=allow_redirects))
+    report = RunReport("central-bank-corpus", "bis-sitemap")
+    pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=True,
+                             config=Config(data_dir=tmp_path, html_to_pdf=False),
+                             report=report, today=date(2026, 12, 10))
+    sample = report.source("bis-sitemap").skip_samples["legacy_match"][0]
+    assert near in sample and rows[-1].doc_id in sample
 
 
 def test_other_bank_is_not_a_twin(tmp_path, monkeypatch):
@@ -568,22 +606,25 @@ def test_other_bank_is_not_a_twin(tmp_path, monkeypatch):
     assert report.source("bis-sitemap").skipped.get("twin_page") is None
 
 
-def test_unbridged_legacy_row_owns_its_drupal_page(tmp_path, monkeypatch):
-    """r260815z (gb, Bailey, "Growth and regulation") cannot be bridged
-    (404 here, a wrong redirect in real life); its Drupal page
-    /speeches/20260731-growth-and-regulation must not become a second row."""
+@pytest.mark.parametrize("slug_day", ["20260731", "20260907"])
+def test_unbridged_legacy_row_owns_its_drupal_page_without_stamping(tmp_path, monkeypatch,
+                                                                    slug_day):
+    """r260815z (gb, Bailey, "Growth and regulation", 08-13) cannot be
+    bridged (404 here, a wrong redirect in real life). Its Drupal page,
+    13 or 25 days away (BIS re-dated by up to a month; second review I2),
+    must not become a second row; with no description to check, the match
+    is listed (legacy_match) but never stamped."""
     _storage(tmp_path)
-    bailey = S + "20260731-growth-and-regulation"
+    bailey = S + f"{slug_day}-growth-and-regulation"
     pages = _twin_site([bailey], {bailey: _page("Andrew Bailey", "Growth and regulation",
                                                 "Bank of England")})
     counts, report, _ = _run_pages(tmp_path, monkeypatch, pages, dry_run=False)
     assert counts.get("saved") == 2                        # my + ca
     stats = report.source("bis-sitemap")
-    assert stats.skipped.get("twin_page") == 1
-    assert bailey in stats.skip_samples["twin_page"][0]
+    assert stats.skipped.get("legacy_match") == 1
+    assert bailey in stats.skip_samples["legacy_match"][0]
     row = _row(Config(data_dir=tmp_path), LEGACY[2].doc_id)
-    assert row["alt_source_urls"] == [bailey]
-    assert row["alt_urls"] == [bailey + ".pdf"]
+    assert not row.get("alt_source_urls") and not row.get("alt_urls")
 
 
 def test_a_close_but_different_title_is_not_owned(tmp_path, monkeypatch):
@@ -623,6 +664,37 @@ def test_adapter_c1_path_catches_a_twin_before_any_bis_sitemap_run(tmp_path, mon
     del pages[AU_NEW]           # only a node near the legacy date is listed
     page = pages["https://www.bis.org/sitemap.xml"]
     pages["https://www.bis.org/sitemap.xml"] = page.replace(f"<loc>{AU_NEW}</loc>", "")
+    _patch(monkeypatch, pages)
+    import cb_corpus.sources.bis_speeches as bs
+    monkeypatch.setattr(bs, "date", type("D", (date,), {
+        "today": classmethod(lambda cls: date(2026, 12, 10))}))
+    out = pipeline.run(["au"], scope=(DocType.C1,), since=date(2026, 1, 1), dry_run=True,
+                       config=Config(data_dir=tmp_path, html_to_pdf=False))
+    assert out["au"].get("dry-run", 0) == 0
+
+
+def test_speaker_and_title_comparisons():
+    from cb_corpus.bis_bridge import same_speaker, same_title
+    assert same_speaker("Zhu Hexin", "Hexin Zhu")
+    assert same_speaker("Andrew Bailey and Sarah Breeden", "Andrew Bailey")
+    assert same_speaker("Amando M Tetangco, Jr", "Amando M Tetangco")
+    assert same_speaker("Ale&#353; Michl", "Aleš Michl")
+    assert not same_speaker("Michelle W Bowman", "Christopher J Waller")
+    assert not same_speaker("", "Andrew Bailey")
+    assert not same_title("Opening remarks - conference, day 1",
+                          "Opening remarks - conference, day 2", 0.8)
+    assert same_title("New landscape of global capital flows and China's high-level "
+                      "opening-up", "New landscape of global capital flows and China’s "
+                      "high-level opening-up", 0.8)
+
+
+def test_adapter_c1_path_on_an_unbridged_manifest_does_not_remint_a_redated_speech(
+        tmp_path, monkeypatch):
+    """Second review I2/finding 5: before any bis-sitemap run, the AU
+    speech's Drupal page (re-dated +29 d) used to be saved beside its
+    legacy row."""
+    _storage(tmp_path)
+    pages = _site_pages()
     _patch(monkeypatch, pages)
     import cb_corpus.sources.bis_speeches as bs
     monkeypatch.setattr(bs, "date", type("D", (date,), {

@@ -37,7 +37,7 @@ from .storage import Storage, normalize_url
 LEGACY_SOURCE_RE = re.compile(r"^https?://www\.bis\.org/review/r\d{6}[a-z]?\.htm$", re.I)
 _REDIRECTS = (301, 302, 303, 307, 308)
 STATUSES = ("resolved", "already_bridged", "not_found", "other_status", "mismatch",
-            "errors")
+            "unreadable", "errors")
 #: a redirect whose slug date is further than this from the row's date is
 #: a mismatch whatever the title says (real 2026 shifts: -45 to +29 days)
 _MAX_SHIFT_DAYS = 366
@@ -75,76 +75,131 @@ _STOPWORDS = frozenset(
 
 
 def _content_words(text: str) -> set[str]:
-    return {w for w in _words(text) if len(w) > 1 and w not in _STOPWORDS}
+    """Title words that carry identity: stopwords out, digits kept
+    ("day 1" and "day 2" differ)."""
+    return {w for w in _words(text) if w not in _STOPWORDS}
 
 
-def _surname(name: str) -> str:
+_NAME_NOISE = frozenset("jr sr mr ms mrs dr prof sir dame and ii iii".split())
+
+
+def _name_tokens(name: str) -> list[str]:
     text = html.unescape(name or "")
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    words = re.findall(r"[a-z0-9]+", text.lower())
-    return words[-1] if words else ""
+    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _NAME_NOISE]
 
 
-def same_speech(speaker_a: str, title_a: str, speaker_b: str, title_b: str,
-                min_match: float) -> bool:
-    """Same speaker (surname) and the same title: the content words
-    (stopwords out, accents/entities/apostrophes folded) overlap at least
-    `min_match` in BOTH directions (Jaccard)."""
-    sa, sb = _surname(speaker_a), _surname(speaker_b)
-    if not sa or sa != sb:
-        return False
-    wa, wb = _content_words(title_a), _content_words(title_b)
-    if not wa or not wb:
-        return False
-    return len(wa & wb) / len(wa | wb) >= min_match
+def same_speaker(a: str, b: str) -> bool:
+    """One name's last word is a word of the other: "Zhu Hexin" ~ "Hexin
+    Zhu", "A Bailey and S Breeden" ~ "Andrew Bailey", "Tetangco, Jr" ~
+    "Amando M Tetangco"."""
+    ta, tb = _name_tokens(a), _name_tokens(b)
+    return bool(ta and tb) and (ta[-1] in tb or tb[-1] in ta)
 
 
-class LegacyIndex:
-    """Legacy C1 rows by bank, to recognise their speech on a Drupal page
-    the bridge cannot see: a twin node (BIS serves some speeches twice) or
-    the page of a row whose redirect is gone or wrong.
+def same_title(a: str, b: str, min_match: float) -> bool:
+    """Content words overlap (Jaccard) at least `min_match`."""
+    wa, wb = _content_words(a), _content_words(b)
+    return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= min_match
 
-    A page belongs to a legacy row of the same bank when the speaker and
-    the title are the same (`same_speech`, Config.bis_twin_min_match) and
-    its date is within Config.bis_twin_days of the row's date. Twins
-    between Drupal pages need no rule: their PDFs are byte-identical, so
-    Storage's sha256 dedup keeps one row and stamps the other URL."""
 
-    def __init__(self, span_days: int, min_match: float):
-        self.span = span_days
-        self.min_match = min_match
-        self._by_bank: dict[str, list[tuple[set, str, str, str]]] = {}
-        self._dates: dict[str, set] = {}
+def norm_description(text: str) -> str:
+    """A speech page's description in a comparable form (entities decoded,
+    whitespace collapsed, case folded). It names speaker, event, place and
+    delivery date: two Drupal pages of ONE speech share it (checked on the
+    real 20260617/20260701-new-landscape and winter-olympics pairs), two
+    distinct speeches with one title do not (BoJ Takata/Masu, 2026-09)."""
+    return " ".join(html.unescape(text or "").split()).casefold()
+
+
+class HeldIndex:
+    """C1 rows the corpus already holds near the walk's window, to recognise
+    their speech on a Drupal page the URL indexes do not know.
+
+    A candidate has the same bank, speaker and title (content words,
+    Config.bis_twin_min_match). Then:
+    - a row that holds a Drupal page (bridged legacy row, or a row saved
+      from Drupal) owns the page only if its CLOSEST held page is within
+      Config.bis_twin_days and has the same description (fetched once per
+      run): a "twin_page", stamped on the row (page + PDF) when writing;
+    - a legacy row with no page (redirect gone or wrong, or not bridged yet)
+      owns it within Config.bis_unbridged_match_days of its date: a
+      "legacy_match", skipped and listed but never stamped, so a wrong
+      match is not locked in.
+    The closest candidate in date wins."""
+
+    def __init__(self, cfg, describe):
+        self.twin_days = cfg.bis_twin_days
+        self.unbridged_days = cfg.bis_unbridged_match_days
+        self.min_match = cfg.bis_twin_min_match
+        self.describe = describe          # page URL -> normalised description | None
+        self._by_bank: dict[str, list[dict]] = {}
+        self._by_id: dict[str, dict] = {}
 
     def add_rows(self, rows: Iterable[dict]) -> None:
-        """Index rows by their date AND the slug dates of their bridged
-        Drupal pages (BIS re-dated some speeches by up to a month, and a
-        twin node sits near the NEW date)."""
         for row in rows:
-            dates = {d for d in [_row_date(row)] if d is not None}
-            dates |= {d for u in row.get("alt_source_urls") or []
-                      if (d := speech_slug_date(u)) is not None}
-            speaker, _, title = (row.get("title") or "").partition(": ")
-            if not dates or not title:
+            d = _row_date(row)
+            speaker, sep, title = (row.get("title") or "").partition(": ")
+            if d is None or not sep:
                 continue
-            self._dates[row["doc_id"]] = dates
-            self._by_bank.setdefault(row.get("source_code", ""), []).append(
-                (dates, speaker, title, row["doc_id"]))
+            pages = [u for u in [row.get("source_url") or "",
+                                 *(row.get("alt_source_urls") or [])]
+                     if speech_slug_date(u) is not None]
+            e = {"doc_id": row["doc_id"], "speaker": speaker, "title": title,
+                 "date": d, "pages": pages}
+            self._by_id[row["doc_id"]] = e
+            self._by_bank.setdefault(row.get("source_code", ""), []).append(e)
 
     def add_page(self, doc_id: str, detail_url: str) -> None:
-        """A Drupal page resolved for `doc_id` in this run (not stamped yet
-        in a dry run): its slug date counts as one of the row's dates."""
-        d = speech_slug_date(detail_url)
-        if d is not None and doc_id in self._dates:
-            self._dates[doc_id].add(d)
+        """A page resolved for `doc_id` in this run (not stamped in a dry run)."""
+        e = self._by_id.get(doc_id)
+        if e is not None and speech_slug_date(detail_url) is not None:
+            e["pages"].append(detail_url)
 
-    def owner(self, bank: str, day: Optional[date], speaker: str,
-              title: str) -> Optional[str]:
+    def owner(self, bank: str, day: Optional[date], speaker: str, title: str,
+              description: str) -> Optional[tuple[str, str]]:
+        """(doc_id, "twin_page" | "legacy_match") or None."""
         if day is None:
             return None
-        return next((doc_id for dates, sp, t, doc_id in self._by_bank.get(bank, [])
-                     if min(abs((d - day).days) for d in dates) <= self.span
-                     and same_speech(sp, t, speaker, title, self.min_match)), None)
+        cands = []
+        for e in self._by_bank.get(bank, []):
+            if not (same_speaker(e["speaker"], speaker)
+                    and same_title(e["title"], title, self.min_match)):
+                continue
+            if e["pages"]:
+                dist, page = min((abs((speech_slug_date(p) - day).days), p)
+                                 for p in e["pages"])
+                if dist <= self.twin_days:
+                    cands.append((dist, 0, e, page))
+            else:
+                dist = abs((e["date"] - day).days)
+                if dist <= self.unbridged_days:
+                    cands.append((dist, 1, e, None))
+        want = norm_description(description)
+        for _, kind, e, page in sorted(cands, key=lambda c: (c[0], c[1])):
+            if kind == 1:
+                return e["doc_id"], "legacy_match"
+            held = self.describe(page)
+            if want and held and held == want:
+                return e["doc_id"], "twin_page"
+        return None
+
+
+def held_rows(storage: Storage, *, min_date: Optional[date] = None,
+              banks: Optional[set[str]] = None) -> Iterator[dict]:
+    """C1 rows from BIS (a legacy /review/ page or a Drupal /speeches/ page
+    as `source_url`) dated on/after `min_date`."""
+    for code in sorted(banks) if banks else [None]:
+        for row in storage.iter_manifest(code):
+            if row.get("doc_type") != "C1":
+                continue
+            src = row.get("source_url") or ""
+            if not (LEGACY_SOURCE_RE.match(src) or speech_slug_date(src) is not None):
+                continue
+            d = _row_date(row)
+            if min_date is not None and (d is None or d < min_date):
+                continue
+            yield row
 
 
 def is_bridged(row: dict) -> bool:
@@ -200,12 +255,12 @@ def resolve_legacy(fetcher, htm_url: str, retries: int = 1) -> tuple[str, Option
     """Ask BIS where a legacy page went: (status, new detail URL, info).
 
     status: "resolved" (a redirect to a dated /speeches/ page), "not_found"
-    (404/410), "other_status" (a redirect away from /speeches/), or "error":
+    (404/410), "other_status" (a redirect away from /speeches/),
+    "unreadable" (a redirect into /speeches/ that does not parse: BIS
+    changed its URL shape; permanent, listed, never retried) or "error":
     any other answer -- 5xx, network, 403/408/429 (a throttled or refused
-    run must not pass as clean), a 2xx, or a redirect into /speeches/ that
-    does not parse (BIS changed its URL shape). Errors are retried up to
-    `retries` attempts in all, with backoff 1 s, 2 s, ... (the HEAD itself
-    never retries), except an unparsable /speeches/ redirect."""
+    run must not pass as clean), a 2xx. Errors are retried up to `retries`
+    attempts in all, with backoff 1 s, 2 s, ... (the HEAD never retries)."""
     status, info = "error", ""
     for attempt in range(max(1, retries)):
         if attempt:
@@ -221,7 +276,7 @@ def resolve_legacy(fetcher, htm_url: str, retries: int = 1) -> tuple[str, Option
             if speech_slug_date(loc) is not None:
                 return "resolved", loc, str(code)
             if "/speeches/" in loc:
-                return "error", None, f"{code} -> unreadable speech URL {loc}"[:200]
+                return "unreadable", None, f"{code} -> {loc}"[:200]
             return "other_status", None, f"{code} -> {loc}"[:200]
         if code in (404, 410):
             return "not_found", None, str(code)
@@ -287,7 +342,10 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
         })
 
     retries = storage.cfg.max_retries
+    breaker = storage.cfg.bis_bridge_max_consecutive_errors
     deferred: list[dict] = []
+    consecutive = 0
+    tripped = False
     for n, row in enumerate(rows, 1):
         d = _row_date(row)
         if d is not None and (res.max_legacy_date is None or d > res.max_legacy_date):
@@ -295,14 +353,27 @@ def bridge(storage: Storage, fetcher, rows: Iterable[dict], *, write: bool,
         if is_bridged(row):
             res.counts["already_bridged"] += 1
             continue
+        if tripped:
+            # circuit breaker: BIS refuses or is down; do not hammer it
+            handle(row, "error", None, f"not tried: {breaker} consecutive errors")
+            continue
         status, detail, info = resolve_legacy(fetcher, row["source_url"], retries=retries)
         if status == "error":
             deferred.append(row)     # second chance at the end of the pass
+            consecutive += 1
+            if consecutive >= breaker:
+                tripped = True
+                print(f"[bis-bridge] {breaker} consecutive errors: stopping requests "
+                      f"(last: {info})", file=sys.stderr, flush=True)
         else:
+            consecutive = 0
             handle(row, status, detail, info)
         if progress_every and n % progress_every == 0:
             print(f"[bis-bridge] {n} rows: {res.counts}", file=sys.stderr, flush=True)
     for row in deferred:
-        handle(row, *resolve_legacy(fetcher, row["source_url"], retries=retries))
+        if tripped:
+            handle(row, "error", None, "not retried: circuit breaker")
+        else:
+            handle(row, *resolve_legacy(fetcher, row["source_url"], retries=retries))
     flush()
     return res

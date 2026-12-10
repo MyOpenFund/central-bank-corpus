@@ -206,29 +206,32 @@ class Config:
     # working day, so a month of silence means the layout changed again.
     # Judged on the whole sitemap, not on the run's window.
     bis_fresh_days: int = 30
-    # BIS sometimes serves ONE speech under two /speeches/ nodes (e.g.
-    # 20260617- and 20260701-new-landscape-..., 2026-12-10), and some legacy
-    # rows cannot be bridged (redirect gone or to another speech). Twins
-    # between Drupal pages serve byte-identical PDFs: the sha256 dedup keeps
-    # one row. A Drupal page is the speech of a LEGACY row (skipped as
-    # `twin_page`, stamped on that row when writing) only when the bank and
-    # speaker are the same, the titles' content words overlap at least
-    # `bis_twin_min_match` both ways (Jaccard), and its date is at most
-    # `bis_twin_days` from the row's date. 21 d: the real twins seen are
-    # 13-14 d apart; same-speaker same-title series (ECB press
-    # conferences) recur every 6 weeks.
-    bis_twin_days: int = 21
+    # Recognising a speech already held on a Drupal page the URL indexes do
+    # not know (bis_bridge.HeldIndex): BIS serves some speeches under two
+    # /speeches/ nodes (20260617- and 20260701-new-landscape-...), and some
+    # legacy rows cannot be bridged (redirect gone or to another speech).
+    # Candidates need the same bank, speaker and title: content words
+    # overlapping at least `bis_twin_min_match` (Jaccard, stopwords out,
+    # digits kept). A held Drupal page within `bis_twin_days` of the page
+    # must ALSO have the same description (speaker, event, place, delivery
+    # date: shared by twins, different between same-title speeches) -> a
+    # twin, stamped on the row when writing. A legacy row with no page
+    # owns a page within `bis_unbridged_match_days` of its date (BIS
+    # re-dated speeches by -45..+29 d) -> skipped and listed, never stamped.
+    bis_twin_days: int = 60
+    bis_unbridged_match_days: int = 45
     bis_twin_min_match: float = 0.8
     # BIS redirects some legacy pages to ANOTHER speech (r260730s, Bailey
     # 2026 -> a 2013 page, seen 2026-12-10). A redirect is only stamped when
     # at least this share of the new page's slug words appear in the legacy
     # row's title (real 2026 redirects score 0.8-1.0, the wrong one 0.33)
     # and its slug date is within a year of the row's date; else the row is
-    # a `mismatch` (listed, not stamped). The same score lets an unbridged
-    # legacy row own its Drupal page (twin rule) when the redirect is wrong
-    # or gone. (Superseded for ownership by bis_twin_min_match; this score
-    # only validates redirects now.)
+    # a `mismatch` (listed, not stamped). This score only validates a
+    # redirect target; ownership without a redirect is HeldIndex's job.
     bis_bridge_min_title_match: float = 0.5
+    # After this many consecutive bridge errors (BIS throttling or down) no
+    # further request is sent in the run; the rest count as errors (rc 3).
+    bis_bridge_max_consecutive_errors: int = 20
     # `bis-bridge --write` persists its stamps every N rows, so a stopped
     # run loses at most N requests (it is resumable: bridged rows are skipped).
     bis_bridge_flush_every: int = 500
@@ -281,9 +284,11 @@ class Config:
             raise ValueError(
                 f"Config.bis_drupal_floor must be a date, got {self.bis_drupal_floor!r}")
         for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every",
-                     "bis_twin_days"):
+                     "bis_twin_days", "bis_unbridged_match_days",
+                     "bis_bridge_max_consecutive_errors"):
             v = getattr(self, name)
-            low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days") else 1
+            low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days",
+                                "bis_unbridged_match_days") else 1
             if isinstance(v, bool) or not isinstance(v, int) or v < low:
                 raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
 

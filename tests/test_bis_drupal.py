@@ -251,6 +251,14 @@ def test_page_cut_without_error_is_truncated():
     assert recs                         # what was parsed is still used
 
 
+def test_trailing_comment_after_closing_tag_is_not_a_cut():
+    """Second review M3: generator or cache comments after </urlset>."""
+    commented = PAGE.rstrip() + "\n<!-- " + "x" * 120 + " -->\n<!-- cache: hit -->\n"
+    f = FakeFetcher(_site(**{DEF + "?page=4": commented}))
+    _, stats = _discover(f)
+    assert stats.truncated is False
+
+
 def test_dead_index_is_truncated():
     f = FakeFetcher({ROOT: RuntimeError("index down")})
     recs, stats = _discover(f)

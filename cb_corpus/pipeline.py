@@ -9,12 +9,13 @@ from typing import Iterable, Iterator, Optional
 
 from .adapters.base import get_adapter
 from .banks import BIS_63
-from .bis_bridge import STATUSES as BRIDGE_STATUSES, LegacyIndex, bridge, legacy_rows
+from .bis_bridge import (STATUSES as BRIDGE_STATUSES, HeldIndex, bridge, held_rows,
+                         legacy_rows, norm_description)
 from .config import Config
 from .http import Fetcher
 from .models import DocRecord, compute_doc_id
 from .runreport import RunReport
-from .sources.bis_speeches import BISSpeechIndex, parse_detail
+from .sources.bis_speeches import BISSpeechIndex, parse_detail, parse_detail_meta
 from .sources.recovery import Source
 from .storage import Storage, normalize_url, status_key
 from .taxonomy import DocType, FULL_SCOPE
@@ -78,7 +79,7 @@ def _discover_and_save_bank(code: str, fetcher: Fetcher, storage: Storage,
     # this path never re-mints a moved speech (review of chantier R13).
     adapter._skip_known_source_url = storage.is_known_source_url
     if DocType.C1 in scope and not native_only:
-        adapter._bis_twin_of = _legacy_twin_hook(storage, storage.cfg, None, [code])
+        adapter._bis_twin_of = _held_speech_hook(storage, storage.cfg, fetcher, None, [code])
     recs = adapter.discover_all(scope=scope, since=since, native_only=native_only)
     counts = storage.save_many(recs, dry_run=dry_run, label=code)
     if report is not None:
@@ -167,25 +168,53 @@ def run(bank_codes: Optional[Iterable[str]] = None,
     return results
 
 
-def _legacy_twin_hook(storage: Storage, cfg: Config, min_date: Optional[date],
+def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional[date],
                       banks: Optional[Iterable[str]] = None,
                       stamps: Optional[dict[str, list[str]]] = None,
                       resolved: Iterable[tuple[str, str]] = ()):
-    """`twin_of(bank, detail_url, day, speaker, title)` for BISSpeechIndex:
-    the doc_id of the legacy C1 row whose speech that Drupal page is
-    (bis_bridge.LegacyIndex), or None. A hit is remembered in `stamps`
-    (owner doc_id -> [detail URLs]) when given."""
-    idx = LegacyIndex(cfg.bis_twin_days, cfg.bis_twin_min_match)
-    idx.add_rows(legacy_rows(storage, min_date=min_date,
-                             banks=set(banks) if banks else None))
+    """`twin_of(bank, detail_url, day, speaker, title, description)` for
+    BISSpeechIndex: (owner doc_id, "twin_page" | "legacy_match") when the
+    corpus already holds that speech, else None.
+
+    - bis_bridge.HeldIndex: a held row with the same bank, speaker and
+      title and, for a row holding a Drupal page, the same description;
+    - within the walk: a second page of the same bank with the same
+      description (two Drupal nodes of one speech) is a twin of the first.
+    A "twin_page" hit is remembered in `stamps` (owner doc_id -> [page
+    URLs]) when given; a "legacy_match" never is (no description to check).
+    """
+    cache: dict[str, Optional[str]] = {}
+
+    def describe(url: str) -> Optional[str]:
+        if url not in cache:
+            try:
+                meta = parse_detail_meta(fetcher.get_text(url), url)
+                cache[url] = norm_description(meta.description) or None
+            except Exception:  # noqa: BLE001 - no description = no twin claim
+                cache[url] = None
+        return cache[url]
+
+    idx = HeldIndex(cfg, describe)
+    idx.add_rows(held_rows(storage, min_date=min_date,
+                           banks=set(banks) if banks else None))
     for doc_id, detail in resolved:      # this run's bridge (dry run: not stamped)
         idx.add_page(doc_id, detail)
+    first_by_desc: dict[tuple[str, str], str] = {}
 
-    def twin_of(bank: str, detail_url: str, day, speaker: str, title: str):
-        owner = idx.owner(bank, day, speaker, title)
-        if owner is not None and stamps is not None:
-            stamps.setdefault(owner, []).append(detail_url)
-        return owner
+    def twin_of(bank: str, detail_url: str, day, speaker: str, title: str,
+                description: str):
+        hit = idx.owner(bank, day, speaker, title, description)
+        if hit is None:
+            key = (bank, norm_description(description))
+            if not key[1]:
+                return None
+            first = first_by_desc.setdefault(key, detail_url)
+            if first == detail_url:
+                return None
+            hit = (compute_doc_id(bank, DocType.C1, first + ".pdf"), "twin_page")
+        if hit[1] == "twin_page" and stamps is not None:
+            stamps.setdefault(hit[0], []).append(detail_url)
+        return hit
     return twin_of
 
 
@@ -203,7 +232,8 @@ def run_bis_sitemap(since: Optional[date] = None,
     near the Drupal floor are bridged to their new URLs (bis_bridge: one
     request each, once; stamped unless dry_run) so a speech BIS moved and
     re-dated is never saved under a second doc_id. A bridge request that
-    failed (5xx, network) is a truncation, and every speech dated before
+    failed (5xx, network, 403/408/429, any unexpected answer) is a
+    truncation, and every speech dated before
     the newest legacy date examined + Config.bis_bridge_margin_days is then
     left for the next run. Returns a global {status: count} dict.
     """
@@ -223,6 +253,12 @@ def run_bis_sitemap(since: Optional[date] = None,
             if stats is not None:
                 stats.record_fetch_error(
                     f"bridge {u['source_url']}: {u['detail']}", truncated=True)
+        elif u["status"] == "unreadable":
+            # BIS redirected into /speeches/ with a URL shape we do not read:
+            # listed loudly, but permanent, so it does not hold the walk back
+            if stats is not None:
+                stats.record_fetch_error(
+                    f"bridge {u['source_url']}: unreadable redirect {u['detail']}")
         elif stats is not None:
             stats.record_skip("bridge_unresolved", f"{u['status']} {u['source_url']}")
     if res.counts["errors"] and res.max_legacy_date is not None:
@@ -234,15 +270,14 @@ def run_bis_sitemap(since: Optional[date] = None,
     def skip_source_url(u: str) -> bool:
         return storage.is_known_source_url(u) or normalize_url(u) in res.detail_urls
 
-    # A Drupal page the bridge cannot see (a twin node, or the page of a
-    # legacy row whose redirect is gone or wrong) still belongs to its
-    # legacy row: same bank, speaker, title, close date (LegacyIndex). It is
-    # skipped and, when writing, stamped (page + PDF) on that row.
+    # A Drupal page the URL indexes do not know may still be a speech the
+    # corpus holds: a twin node, or the page of a legacy row whose redirect
+    # is gone or wrong (_held_speech_hook). Twins are stamped (page + PDF)
+    # on their owner when writing; legacy matches are only listed.
     twin_stamps: dict[str, list[str]] = {}
-    twin_of = _legacy_twin_hook(
-        storage, cfg, start - timedelta(days=max(cfg.bis_bridge_margin_days,
-                                                 cfg.bis_twin_days)),
-        only_banks, twin_stamps, res.resolved_rows)
+    span = max(cfg.bis_bridge_margin_days, cfg.bis_twin_days, cfg.bis_unbridged_match_days)
+    twin_of = _held_speech_hook(storage, cfg, fetcher, start - timedelta(days=span),
+                                only_banks, twin_stamps, res.resolved_rows)
 
     recs: Iterator[DocRecord] = bis.discover(
         since=since, until=until, only_banks=only_banks,

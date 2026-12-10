@@ -52,6 +52,8 @@ _REVIEW_PDF_RE = re.compile(r"^https?://[^/]+/review/r(\d{6})[a-z]?\.pdf$", re.I
 # (/fr/speeches/, /es/...) and listing pages (/speeches/central-bank) do not
 # match; neither does any query string.
 SPEECH_PAGE_RE = re.compile(r"^https://www\.bis\.org/speeches/(\d{8})-[a-z0-9-]+$")
+# A complete sitemap document ends with its closing tag (comments allowed).
+_CLOSED_RE = re.compile(r"</(?:urlset|sitemapindex)>\s*(?:<!--.*?-->\s*)*\Z", re.S)
 # Sitemap index depth cap (root -> default -> pages is 2 today).
 _MAX_SITEMAP_DEPTH = 3
 
@@ -280,8 +282,7 @@ class BISSpeechIndex:
                     if url == SITEMAP_INDEX:
                         return None
                     continue
-                tail = xml.rstrip()[-40:]
-                if "</urlset>" not in tail and "</sitemapindex>" not in tail:
+                if not _CLOSED_RE.search(xml):
                     # a 200 whose body was cut (proxy/CDN): use what parsed,
                     # but the night is not complete
                     self._fail(stats, f"sitemap {url}: body cut (no closing tag)")
@@ -326,11 +327,12 @@ class BISSpeechIndex:
         entries per slug year (smoke tests). `skip_url(pdf_url)` and
         `skip_source_url(detail_url)` short-circuit BEFORE the detail fetch
         (known speeches, incl. bridged legacy rows). `today` is for tests.
-        `twin_of(bank_code, detail_url, date, speaker, title)` names the
-        legacy row a page is the speech of (pipeline._legacy_twin_hook), or
-        None; such a page is skipped and counted under `twin_page`. Twins
-        between Drupal pages are left to Storage's sha256 dedup (their PDFs
-        are byte-identical). A page whose institution maps to no bank is
+        `twin_of(bank_code, detail_url, date, speaker, title, description)`
+        returns (owner doc_id, kind) when the corpus already holds that
+        speech (pipeline._held_speech_hook), else None; such a page is
+        skipped and counted under `kind` ("twin_page" or "legacy_match").
+        Without the hook, twins between Drupal pages are left to Storage's
+        sha256 dedup. A page whose institution maps to no bank is
         counted under `no_bank`. `max_per_year` counts only the speeches
         examined (after the skip hooks).
 
@@ -391,11 +393,12 @@ class BISSpeechIndex:
             if only_banks and bank.code not in only_banks:
                 continue
             day = meta.publication_date or slug_date
-            owner = (twin_of(bank.code, detail_url, day, meta.author, meta.title)
-                     if twin_of is not None else None)
-            if owner is not None:
+            hit = (twin_of(bank.code, detail_url, day, meta.author, meta.title,
+                           meta.description) if twin_of is not None else None)
+            if hit is not None:
+                owner, kind = hit
                 if stats is not None:
-                    stats.record_skip("twin_page", f"{detail_url} ~ {owner}")
+                    stats.record_skip(kind, f"{detail_url} ~ {owner}")
                 continue
             title = f"{meta.author}: {meta.title}" if meta.author and meta.title \
                 else (meta.title or detail_url)
