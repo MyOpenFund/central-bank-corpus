@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Callable, Iterator, Optional
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import urlunsplit, urldefrag, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -57,7 +57,13 @@ _REVIEW_PDF_RE = re.compile(r"^https?://[^/]+/review/r(\d{6})[a-z]?\.pdf$", re.I
 # Capitals occur: BIS writes currency signs as EUR / PS ("a-EUR2-coin").
 SPEECH_PAGE_RE = re.compile(r"^https://www\.bis\.org/speeches/(\d{8})-[A-Za-z0-9-]+$")
 # The blocks holding a speech page's action buttons (PDF, share, mail).
+_BLOCKS = ".hero-publication__buttons, .publication-body__buttons"
 _BUTTONS = ".hero-publication__buttons a[href], .publication-body__buttons a[href]"
+_BLOCK_ITEMS = (".hero-publication__buttons a, .hero-publication__buttons button, "
+                ".publication-body__buttons a, .publication-body__buttons button")
+_BIS_HOSTS = ("www.bis.org", "bis.org")
+# A button labelled with the word PDF ("PDF (5 Pages)" today; "Download PDF")
+_PDF_WORD = re.compile(r"\bpdf\b", re.I)
 # A complete sitemap document ends with its closing tag (comments allowed).
 _CLOSED_RE = re.compile(r"</(?:urlset|sitemapindex)>\s*(?:<!--.*?-->\s*)*\Z", re.S)
 # Sitemap index depth cap (root -> default -> pages is 2 today).
@@ -213,6 +219,12 @@ class SpeechDetail:
     pdf_url: Optional[str]          # None: BIS publishes no PDF of this speech
     #: several different PDFs behind the buttons, none of them `<page>.pdf`
     pdf_ambiguous: bool = False
+    #: the page holds its PDF button blocks (present even when BIS has no
+    #: PDF); False = the markup changed and "no PDF" cannot be trusted
+    buttons_found: bool = True
+    #: an element of the button blocks is labelled "PDF..." but yields no
+    #: BIS PDF URL (the button changed shape): "no PDF" cannot be trusted
+    pdf_unreadable: bool = False
 
 
 def _speech_pdfs(soup: BeautifulSoup, detail_url: str) -> list[str]:
@@ -228,9 +240,13 @@ def _speech_pdfs(soup: BeautifulSoup, detail_url: str) -> list[str]:
         for a in links:
             url = urldefrag(urljoin(detail_url, a["href"].strip())).url
             parts = urlsplit(url)
-            if (parts.scheme in ("http", "https") and parts.hostname == "www.bis.org"
+            if (parts.scheme.lower() in ("http", "https")
+                    and (parts.hostname or "") in _BIS_HOSTS
                     and parts.path.lower().endswith(".pdf")):
-                out.append(url)
+                # one spelling of BIS's host, so a PDF URL (doc_id) never
+                # depends on how a page happens to write its link
+                out.append(urlunsplit(("https", "www.bis.org", parts.path,
+                                       parts.query, "")))
         return list(dict.fromkeys(out))
     own = detail_url + ".pdf"
     if own in pdfs(soup.select("a[href]")):
@@ -267,6 +283,11 @@ def parse_detail_meta(html: str, detail_url: str) -> SpeechDetail:
         description=meta.get("description") or meta.get("og:description", ""),
         pdf_url=pdfs[0] if pdfs else None,
         pdf_ambiguous=len(pdfs) > 1,
+        buttons_found=bool(soup.select(_BLOCKS)),
+        pdf_unreadable=not pdfs and any(
+            _PDF_WORD.search(el.get("aria-label") or el.get("title")
+                             or el.get_text(" ", strip=True))
+            for el in soup.select(_BLOCK_ITEMS)),
     )
 
 
@@ -275,6 +296,9 @@ class BISSpeechIndex:
 
     def __init__(self, fetcher: Optional[Fetcher] = None):
         self.fetcher = fetcher or Fetcher()
+        self.detail_failures = 0
+        #: speech pages whose detail fetch was attempted in this walk
+        self.pages_examined = 0
 
     def list_years(self) -> list[tuple[int, str]]:
         xml = self.fetcher.get_text(SITEMAP_INDEX)
@@ -360,7 +384,8 @@ class BISSpeechIndex:
         `twin_of(bank_code, detail_url, date, speaker, title, description, pdf_url)`
         returns (owner doc_id, kind) when the corpus already holds that
         speech (pipeline._held_speech_hook), else None; such a page is
-        skipped and counted under `kind` ("twin_page" or "legacy_match").
+        skipped and counted under `kind` ("twin_page", "legacy_match" or
+        "held_match"; "held_unreadable" is a fetch error, decided next run).
         Without the hook, twins between Drupal pages are left to Storage's
         sha256 dedup. A page whose institution maps to no bank is
         counted under `no_bank`. A page with no PDF yields the page itself
@@ -377,6 +402,11 @@ class BISSpeechIndex:
         """
         cfg = getattr(self.fetcher, "cfg", None) or Config()
         today = today or date.today()
+        #: detail pages that failed (fetch or parse) in this walk; they feed
+        #: the mass-failure rule of bis-sitemap (pipeline.mass_failure)
+        self.detail_failures = 0
+        #: speech pages whose detail fetch was attempted in this walk
+        self.pages_examined = 0
         locs = self._walk_sitemap(stats)
         if locs is None:
             return
@@ -407,14 +437,29 @@ class BISSpeechIndex:
                 if n >= max_per_year:
                     continue
                 per_year[slug_date.year] = n + 1
+            self.pages_examined += 1
             try:
                 html = self.fetcher.get_text(detail_url)
             except Exception as exc:
                 if stats is None:
                     raise
                 stats.record_fetch_error(f"detail {detail_url}: {exc}")
+                self.detail_failures += 1
                 continue
             meta = parse_detail_meta(html, detail_url)
+            if meta.pdf_url is None and (not meta.buttons_found or meta.pdf_unreadable):
+                # Every speech page holds its PDF button blocks, with or
+                # without a PDF, and a PDF button links a BIS .pdf. Otherwise
+                # "no PDF" is unknowable: saving the page as an HTML speech
+                # would be silent and permanent. A truncation: rc 3 every
+                # night until the parser is fixed (the page is not saved).
+                why = ("a PDF button without a BIS PDF URL" if meta.buttons_found
+                       else "no PDF button block")
+                msg = f"detail {detail_url}: {why} (markup changed?)"
+                if stats is None:
+                    raise RuntimeError(msg)
+                stats.record_fetch_error(msg, truncated=True)
+                continue
             institution = (_guess_institution(meta.description)
                            or _guess_institution(meta.title))
             bank = bank_for_bis_institution(institution) if institution else None
@@ -431,7 +476,16 @@ class BISSpeechIndex:
                    if twin_of is not None else None)
             if hit is not None:
                 owner, kind = hit
-                if stats is not None:
+                if kind == "held_unreadable":
+                    # a held page that may be this speech failed: decide next
+                    # run rather than save a possible duplicate. A truncation,
+                    # so a page that keeps failing is red every night, never
+                    # a quiet loss (re-review of #51, I2).
+                    if stats is not None:
+                        stats.record_fetch_error(
+                            f"detail {detail_url}: held page of {owner} unreadable "
+                            f"tonight, decided next run", truncated=True)
+                elif stats is not None:
                     stats.record_skip(kind, f"{detail_url} ~ {owner}")
                 continue
             if meta.pdf_ambiguous and stats is not None:

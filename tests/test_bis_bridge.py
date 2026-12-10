@@ -316,10 +316,12 @@ def _site_pages():
     us_detail = ('<meta name="citation_title" content="Outlook">'
                  '<meta name="citation_author" content="Lisa D Cook">'
                  '<meta name="description" content="Speech by Ms Lisa D Cook, Member of '
-                 'the Board of Governors of the Federal Reserve System, at X">')
+                 'the Board of Governors of the Federal Reserve System, at X">'
+                 '<div class="hero-publication__buttons"></div>')
     ca_detail = ('<meta name="citation_title" content="Framework">'
                  '<meta name="description" content="Remarks by Mr Tiff Macklem, Governor '
-                 'of the Bank of Canada, at Y">')
+                 'of the Bank of Canada, at Y">'
+                 '<div class="hero-publication__buttons"></div>')
     return {"https://www.bis.org/sitemap.xml": page,
             AU_NEW: detail_au, US_NEW: us_detail,
             S + "20261208-expanding-opportunity-through-islamic-finance": detail_my,
@@ -475,7 +477,8 @@ def _page(author, title, institution):
     return (f'<meta name="citation_title" content="{title}">'
             f'<meta name="citation_author" content="{author}">'
             f'<meta name="description" content="Speech by {author}, Governor '
-            f'of the {institution}, at X">')
+            f'of the {institution}, at X">'
+            f'<div class="hero-publication__buttons"></div>')
 
 
 def _twin_site(extra_locs, extra_pages):
@@ -579,8 +582,10 @@ def test_same_speaker_same_title_other_event_is_not_a_twin(tmp_path, monkeypatch
     assert _row(Config(data_dir=tmp_path), LEGACY[0].doc_id)["alt_urls"] == [AU_NEW + ".pdf"]
 
 
-def test_closest_held_row_wins(tmp_path, monkeypatch):
-    """Second review I1: two held rows qualify; the page goes to the closer one."""
+def test_twin_evidence_wins_over_a_closer_fallback(tmp_path, monkeypatch):
+    """Two held rows qualify: r260715a (no page, 1 day away) and r260701f
+    (bridged page with the SAME description, 14 days away). The description
+    is the stronger evidence (review of #51, 5): twin of r260701f."""
     rows = LEGACY + [_legacy("r260715a", "au", date(2026, 7, 15), LEGACY[0].title)]
     _storage(tmp_path, rows=rows)
     heads = {**HEADS, R + "r260715a.htm": Resp(404)}
@@ -596,8 +601,10 @@ def test_closest_held_row_wins(tmp_path, monkeypatch):
     pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=True,
                              config=Config(data_dir=tmp_path, html_to_pdf=False),
                              report=report, today=date(2026, 12, 10))
-    sample = report.source("bis-sitemap").skip_samples["legacy_match"][0]
-    assert near in sample and rows[-1].doc_id in sample
+    stats = report.source("bis-sitemap")
+    sample = stats.skip_samples["twin_page"][0]
+    assert near in sample and LEGACY[0].doc_id in sample
+    assert stats.skipped.get("legacy_match") is None
 
 
 def test_other_bank_is_not_a_twin(tmp_path, monkeypatch):

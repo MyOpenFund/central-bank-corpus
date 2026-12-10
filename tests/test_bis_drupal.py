@@ -48,7 +48,8 @@ def _detail(desc: str, author: str, title: str, pub: str) -> str:
             f'<meta name="citation_title" content="{title}" />'
             f'<meta name="citation_author" content="{author}" />'
             f'<meta name="citation_publication_date" content="{pub}" />'
-            f'</head><body></body></html>')
+            f'</head><body><div class="hero-publication__buttons"></div>'
+            f'</body></html>')
 
 
 DETAIL_CA = _detail("Remarks by Mr Tiff Macklem, Governor of the Bank of Canada, "
@@ -148,15 +149,15 @@ def test_page_without_pdf_button_has_no_pdf():
 def test_annex_or_related_pdf_is_never_taken():
     assert "introduction-press-conference-september-2026.pdf" in DETAIL_ANNEX
     assert parse_detail_meta(DETAIL_ANNEX, ANNEX).pdf_url is None
-    html = DETAIL_CA.replace("<body></body>", '<body><a href="/speeches/'
+    html = DETAIL_CA.replace("</body>", '<a href="/speeches/'
                              '20261201-other-speech.pdf">related</a></body>')
     assert parse_detail_meta(html, CA).pdf_url is None
 
 
 def _buttons(*hrefs):
     links = "".join(f'<a href="{h}">PDF</a>' for h in hrefs)
-    return DETAIL_CA.replace("<body></body>", '<body><div class='
-                             f'"hero-publication__buttons">{links}</div></body>')
+    return DETAIL_CA.replace('<div class="hero-publication__buttons"></div>',
+                             f'<div class="hero-publication__buttons">{links}</div>')
 
 
 @pytest.mark.parametrize("href, want", [
