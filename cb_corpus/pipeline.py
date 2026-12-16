@@ -483,6 +483,12 @@ def reindex_native_from_disk(bank_codes: Optional[Iterable[str]] = None,
     return counts
 
 
+class BISSitemapIndexEmpty(RuntimeError):
+    """`reindex_bis_from_disk` found no yearly BIS sitemap to match against
+    (index unreachable, or the post-2026-08 Drupal index with no
+    sitemap_documents_YYYY.xml). The CLI turns it into `error: ...`, exit 1."""
+
+
 def reindex_bis_from_disk(only_banks: Optional[set[str]] = None,
                           dry_run: bool = True,
                           config: Optional[Config] = None,
@@ -547,9 +553,18 @@ def reindex_bis_from_disk(only_banks: Optional[set[str]] = None,
     try:
         sitemaps = {y: u for y, u in bis.list_years()}
     except Exception as exc:  # noqa: BLE001
-        print(f"reindex: could not fetch sitemap index: {exc}",
-              file=sys.stderr, flush=True)
-        sitemaps = {}
+        raise BISSitemapIndexEmpty(
+            f"reindex: could not fetch the BIS sitemap index: {exc}; nothing "
+            f"can be matched ({n_missing} unindexed C1 PDFs left as is)") from exc
+    if not sitemaps:
+        # Since BIS moved to the Drupal sitemap (2026-08) the index lists no
+        # yearly sitemap_documents_YYYY.xml (those now 404): every file would
+        # come out "unmatched" and the run would look clean. Fail instead.
+        raise BISSitemapIndexEmpty(
+            "reindex: the BIS sitemap index lists no yearly "
+            "sitemap_documents_YYYY.xml (BIS moved to the Drupal sitemap; the "
+            "yearly sitemaps are gone), so --source bis-sitemap cannot match "
+            f"anything ({n_missing} unindexed C1 PDFs left as is)")
 
     try:
         for year in sorted(missing_by_year):

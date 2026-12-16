@@ -21,7 +21,8 @@ from .config import Config
 from .models import ContractRowError, LegacyKeyError
 from .convert import convert_existing
 from .pipeline import (run, run_bis_bridge, run_bis_sitemap, run_repec,
-                       reindex_bis_from_disk, reindex_native_from_disk)
+                       reindex_bis_from_disk, reindex_native_from_disk,
+                       BISSitemapIndexEmpty)
 from .retry_html import retry_failed
 from .runreport import RunReport
 from .taxonomy import FULL_SCOPE, by_code
@@ -443,11 +444,15 @@ def _main(argv: list[str] | None) -> int:
         mn = min(years) if years else None
         mx = max(years) if years else None
         if args.source == "bis-sitemap":
-            counts = reindex_bis_from_disk(
-                only_banks=set(banks) if banks else None,
-                dry_run=not args.write, fetch_titles=args.titles,
-                min_year=mn, max_year=mx,
-            )
+            try:
+                counts = reindex_bis_from_disk(
+                    only_banks=set(banks) if banks else None,
+                    dry_run=not args.write, fetch_titles=args.titles,
+                    min_year=mn, max_year=mx,
+                )
+            except BISSitemapIndexEmpty as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
         else:
             counts = reindex_native_from_disk(
                 bank_codes=banks, scope=_types(args.types),
