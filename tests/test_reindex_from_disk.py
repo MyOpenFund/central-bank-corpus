@@ -228,3 +228,57 @@ def test_reindex_flush_failure_never_replaces_the_original_exception(
     with pytest.raises(RuntimeError, match="original failure"):
         pipeline.reindex_bis_from_disk(dry_run=False, config=cfg)
     assert "stamping broke" in capsys.readouterr().err
+
+
+# Since 2026-08 BIS serves a Drupal sitemap: its index lists paged
+# `sitemap.xml?page=N` children and no yearly `sitemap_documents_YYYY.xml`
+# (those now 404), so the legacy hash-matching walk has nothing to read.
+DRUPAL_SITEMAP_INDEX = """<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap><loc>https://www.bis.org/sitemap.xml?page=1</loc></sitemap>
+  <sitemap><loc>https://www.bis.org/sitemap.xml?page=2</loc></sitemap>
+</sitemapindex>
+"""
+
+
+def test_index_with_no_yearly_sitemap_fails_loudly(tmp_path, monkeypatch,
+                                                   fetcher_factory):
+    """Review 2026-12-16 M3: against the Drupal sitemap the index yields no
+    year, so nothing can match. The run used to exit 0 blaming the files
+    ("pre-1996 or non-BIS-sourced"); it must raise and name the real cause."""
+    import pytest
+    cfg = Config(data_dir=tmp_path)
+    _seed_pdf(tmp_path, "de", 2020, _doc_id("de", SPEECH_URL))
+    fetcher = fetcher_factory({"sitemap.xml": DRUPAL_SITEMAP_INDEX})
+    monkeypatch.setattr(pipeline, "Fetcher", lambda cfg: fetcher)
+
+    with pytest.raises(pipeline.BISSitemapIndexEmpty,
+                       match="sitemap_documents_YYYY"):
+        pipeline.reindex_bis_from_disk(dry_run=True, config=cfg)
+
+
+def test_unreachable_sitemap_index_fails_loudly(tmp_path, monkeypatch,
+                                                fetcher_factory):
+    """A dead index is the same dead end: raise, naming the fetch error."""
+    import pytest
+    cfg = Config(data_dir=tmp_path)
+    _seed_pdf(tmp_path, "de", 2020, _doc_id("de", SPEECH_URL))
+    fetcher = fetcher_factory({"sitemap.xml": RuntimeError("503 from BIS")})
+    monkeypatch.setattr(pipeline, "Fetcher", lambda cfg: fetcher)
+
+    with pytest.raises(pipeline.BISSitemapIndexEmpty, match="503 from BIS"):
+        pipeline.reindex_bis_from_disk(dry_run=True, config=cfg)
+
+
+def test_cli_reports_empty_sitemap_index_as_one_error_line_exit_1(
+        tmp_path, monkeypatch, fetcher_factory, capsys):
+    """CLI convention: one `error: ...` stderr line and exit 1, no traceback."""
+    import cb_corpus.cli as cli
+
+    def boom(**kwargs):
+        raise pipeline.BISSitemapIndexEmpty("BIS sitemap index lists no yearly sitemap")
+    monkeypatch.setattr(cli, "reindex_bis_from_disk", boom)
+
+    assert cli.main(["reindex-from-disk", "--source", "bis-sitemap"]) == 1
+    err = capsys.readouterr().err
+    assert "error: BIS sitemap index lists no yearly sitemap" in err

@@ -137,7 +137,7 @@ no machine-translated or model-generated text.
   manifest** (e.g. the manifest was reset/lost while downloads kept accumulating). Replays
   discovery — native per-bank adapters (`--source native`, default; covers C1/A/B/E/F) or BIS
   sitemaps (`--source bis-sitemap`; C1: replays the pre-2026 yearly sitemaps, which BIS no
-  longer serves, so it matches nothing new today) — to recover each document's exact **date** and **title**,
+  longer serves: when the index lists no yearly sitemap it stops with one `error:` line, exit 1) — to recover each document's exact **date** and **title**,
   then writes the row **without re-downloading the PDF**, matched to the on-disk file by the
   stable `doc_id`. Dry-run by default (`--write` to persist); idempotent. An on-disk `.pdf`
   that fails the PDF content check (truncated, too small, an error page) returns

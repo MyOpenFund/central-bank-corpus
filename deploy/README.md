@@ -417,8 +417,12 @@ recent run — treat it as "freshness", not as history (`nas_runs.log` has the
 history):
 
 - `OK n/n [job]` — full success.
-- `PARTIAL k/n FAILED: <codes> [job]` — some banks failed; autocommit still
-  runs (partial progress is real progress). Not an emergency — see §5.
+- `PARTIAL k/n FAILED: <codes>` — some banks failed. This summary is logged
+  to `nas_runs.log` only: the run exits 3 (degraded-but-completed), so
+  `run-job.sh` takes the failure path — it logs `FAILED rc=3`, writes
+  `FAILED [job] rc=3` here, notifies, and does **not** autocommit (only an
+  rc=0 run autocommits; the next clean night commits the state). Not an
+  emergency — see §5.
 - `FAILED [job] rc=<n>` — the job errored out (a catalog phase, all banks
   failed, a malformed `SYNC_WINDOW_DAYS`, ...); no autocommit.
 - `REFUSED [job]` — the volume had no manifests (missing-seed protection,
