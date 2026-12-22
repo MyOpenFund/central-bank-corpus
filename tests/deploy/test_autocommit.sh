@@ -33,6 +33,8 @@ grep -q '"idx":2' "$CHECK/c/data/wp_dates_index.jsonl" || fail "index not pushed
 git -C "$CHECK/c" log -1 --pretty=%s | grep -q "^data: NAS refresh " || fail "commit message"
 if git -C "$CHECK/c" log -1 --pretty=%B | grep -qi "co-authored"; then fail "co-author forbidden"; fi
 git -C "$CHECK/c" log -1 --pretty=%an | grep -q "cb-corpus-nas" || fail "author"
+[ "$(git -C "$CHECK/c" log -1 --pretty='%ae %ce')" = "cb-corpus-nas@noreply.invalid cb-corpus-nas@noreply.invalid" ] \
+  || fail "author/committer email must be the bot identity"
 
 # Idempotence: second run with no changes -> no new commit.
 N1=$(git -C "$CHECK/c" rev-list --count HEAD)

@@ -13,9 +13,13 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 # Git identity via env: also applies to the rebase (not just the commit),
-# and avoids git's getpwuid() under a UID without a passwd entry.
-export GIT_AUTHOR_NAME="cb-corpus-nas" GIT_AUTHOR_EMAIL="jeulinmarc@gmail.com"
-export GIT_COMMITTER_NAME="cb-corpus-nas" GIT_COMMITTER_EMAIL="jeulinmarc@gmail.com"
+# and avoids git's getpwuid() under a UID without a passwd entry. The repo is
+# public, so the default is a bot identity, never a person's address; the
+# `.invalid` domain (RFC 2606) can never be registered or receive mail.
+GIT_NAME="${STATE_GIT_NAME:-cb-corpus-nas}"
+GIT_EMAIL="${STATE_GIT_EMAIL:-cb-corpus-nas@noreply.invalid}"
+export GIT_AUTHOR_NAME="$GIT_NAME" GIT_AUTHOR_EMAIL="$GIT_EMAIL"
+export GIT_COMMITTER_NAME="$GIT_NAME" GIT_COMMITTER_EMAIL="$GIT_EMAIL"
 
 # Arbitrary UID (compose `user: PUID:PGID`): OpenSSH requires a passwd entry
 # (getpwuid) — we fabricate one via nss_wrapper if it's missing.
@@ -83,8 +87,7 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="cb-corpus-nas" -c user.email="jeulinmarc@gmail.com" \
-  commit -qm "data: NAS $JOB $(date -u +%Y-%m-%d)"
+git commit -qm "data: NAS $JOB $(date -u +%Y-%m-%d)"
 git pull -q --rebase origin "$BRANCH"
 git push -q origin "HEAD:$BRANCH"
 echo "autocommit: state pushed ($JOB)"
