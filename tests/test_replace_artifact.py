@@ -719,3 +719,97 @@ def test_killed_run_leaves_a_partial_report(tmp_path):
                           fetcher=f)
     lines = list(csv.DictReader((cfg.reports_dir / "replace_artifact.csv").open()))
     assert [(x["doc_id"], x["outcome"]) for x in lines] == [("a", "would-replace")]
+
+
+# -- retire keeps the retired row's alternates (TASK-102) -------------------------
+# The retired row may itself own alternates: alt_urls / alt_source_urls stamped by
+# the nightly duplicate machinery, and retired_duplicates from an earlier retire
+# onto it. They must move to the owner, or discovery re-mints the ghost from one
+# of them and the audit trail of the earlier retire is lost.
+
+def test_retire_carries_every_alternate_onto_the_owner(tmp_path):
+    owner = _row("owner", "it", content=OWNER, doc_type="C1",
+                 alt_urls=["https://it.example/owner-mirror.pdf"])
+    owner["alt_source_urls"] = ["https://it.example/owner-page.htm"]
+    ghost = _row("ghost", "it", content=EMPTY, doc_type="C1",
+                 document_url="https://www.bis.org/review/r200924a.pdf",
+                 source_url="https://www.bis.org/review/r200924a.htm",
+                 alt_urls=["https://mirror.example/a.pdf",
+                           owner["document_url"],                     # the owner's own
+                           "https://it.example/owner-mirror.pdf",     # already on owner
+                           "https://mirror.example/b.pdf"])
+    ghost["alt_source_urls"] = ["https://www.bis.org/review/r200924a-old.htm",
+                                "https://it.example/owner-page.htm"]
+    cfg = _setup(tmp_path, [(owner, OWNER), (ghost, EMPTY)])
+    s = replace_artifacts(cfg, _plan(tmp_path, [["ghost", "retire", "duplicate-of:owner", "n"]]),
+                          write=True, fetcher=FakeFetcher())
+    assert _one(s, "ghost")["outcome"] == "retired"
+    o = _rows(cfg)["owner"]
+    assert o["alt_urls"] == ["https://it.example/owner-mirror.pdf", ghost["document_url"],
+                             "https://mirror.example/a.pdf", "https://mirror.example/b.pdf"]
+    assert o["alt_source_urls"] == ["https://it.example/owner-page.htm", ghost["source_url"],
+                                    "https://www.bis.org/review/r200924a-old.htm"]
+
+
+def test_chained_retire_keeps_urls_and_audit_of_the_first_retire(tmp_path):
+    owner = _row("owner", "it", content=OWNER, doc_type="C1")
+    mid = _row("mid", "it", content=GOOD, doc_type="C1")
+    first = _row("first", "it", content=EMPTY, doc_type="C1",
+                 source_url="https://it.example/first.htm",
+                 alt_urls=["https://mirror.example/first-alt.pdf"])
+    cfg = _setup(tmp_path, [(owner, OWNER), (mid, GOOD), (first, EMPTY)])
+    s1 = replace_artifacts(cfg, _plan(tmp_path, [["first", "retire", "duplicate-of:mid", "1"]]),
+                           write=True, fetcher=FakeFetcher(), now="2026-12-01T00:00:00+00:00")
+    assert _one(s1, "first")["outcome"] == "retired"
+    s2 = replace_artifacts(cfg, _plan(tmp_path, [["mid", "retire", "duplicate-of:owner", "2"]],
+                                      "p2.csv"),
+                           write=True, fetcher=FakeFetcher(), now="2026-12-02T00:00:00+00:00")
+    assert _one(s2, "mid")["outcome"] == "retired"
+    rows = _rows(cfg)
+    assert set(rows) == {"owner"}
+    o = rows["owner"]
+    assert o["alt_urls"] == [mid["document_url"], first["document_url"],
+                             "https://mirror.example/first-alt.pdf"]
+    assert o["alt_source_urls"] == ["https://it.example/first.htm"]
+    assert [e["doc_id"] for e in o["retired_duplicates"]] == ["mid", "first"]
+    assert o["retired_duplicates"][1]["note"] == "1"          # the first entry, verbatim
+    # Rerun of the second plan: idempotent, nothing duplicated.
+    s3 = replace_artifacts(cfg, _plan(tmp_path, [["mid", "retire", "duplicate-of:owner", "2"]],
+                                      "p3.csv"), write=True, fetcher=FakeFetcher())
+    assert _one(s3, "mid")["outcome"] == "already-retired"
+    assert _rows(cfg)["owner"] == o
+
+
+def test_retire_then_replace_owner_keeps_the_ghost_alternates(tmp_path):
+    owner = _row("owner", "it", content=OWNER, doc_type="C1")
+    ghost = _row("ghost", "it", content=EMPTY, doc_type="C1",
+                 alt_urls=["https://mirror.example/g1.pdf", "https://mirror.example/g2.pdf"])
+    cfg = _setup(tmp_path, [(owner, OWNER), (ghost, EMPTY)])
+    s = replace_artifacts(cfg, _plan(tmp_path, [["ghost", "retire", "duplicate-of:owner", "n"],
+                                                ["owner", "replace", "https://a/good", "n"]]),
+                          write=True, fetcher=FakeFetcher({"https://a/good": GOOD}))
+    assert _one(s, "ghost")["outcome"] == "retired"
+    assert _one(s, "owner")["outcome"] == "replaced"
+    assert _rows(cfg)["owner"]["alt_urls"] == ["https://a/good", ghost["document_url"],
+                                               "https://mirror.example/g1.pdf",
+                                               "https://mirror.example/g2.pdf"]
+
+
+@pytest.mark.parametrize("alts", [None, [], [""]])
+def test_retire_with_no_alternates_stamps_only_the_row_urls(tmp_path, alts):
+    owner = _row("owner", "it", content=OWNER, doc_type="C1")
+    ghost = _row("ghost", "it", content=EMPTY, doc_type="C1")
+    if alts is None:
+        del ghost["alt_urls"]
+    else:
+        ghost["alt_urls"] = alts
+        ghost["alt_source_urls"] = alts
+        ghost["retired_duplicates"] = []
+    cfg = _setup(tmp_path, [(owner, OWNER), (ghost, EMPTY)])
+    s = replace_artifacts(cfg, _plan(tmp_path, [["ghost", "retire", "duplicate-of:owner", "n"]]),
+                          write=True, fetcher=FakeFetcher())
+    assert _one(s, "ghost")["outcome"] == "retired"
+    o = _rows(cfg)["owner"]
+    assert o["alt_urls"] == [ghost["document_url"]]
+    assert "alt_source_urls" not in o                       # ghost had no source_url
+    assert [e["doc_id"] for e in o["retired_duplicates"]] == ["ghost"]

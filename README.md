@@ -345,8 +345,10 @@ python -m cb_corpus replace-artifact --plan deploy/plans/2026-11-19-audit-pdfs.c
 - `retire`: `candidates` = `duplicate-of:<owner doc_id>`, a real PDF owner whose file passes
   the content check and matches its `sha256` (and is not the retired row's file itself, nor
   a hard link of it). `--write` stamps the retired row's `document_url`
-  / `source_url` on the owner (`alt_urls` / `alt_source_urls`, as duplicate-content
-  stamping does) plus a `retired_duplicates` audit entry, moves the file to
+  / `source_url`, and all of its own `alt_urls` / `alt_source_urls`, on the owner
+  (`alt_urls` / `alt_source_urls`, as duplicate-content stamping does) plus a
+  `retired_duplicates` audit entry, followed by the retired row's own
+  `retired_duplicates` entries (chained retire), moves the file to
   `data/raw_orphans/` and removes the row from its manifest. The vault soft-deletes it at
   its next full ingest (the row stops being seen).
 

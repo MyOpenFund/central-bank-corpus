@@ -41,11 +41,15 @@ a CSV with the columns `doc_id, action, candidates, note`:
   owner's bytes away) and when either doc_id appears more than once in the
   manifests. With `--write`, in this order (each step is idempotent, so a
   run killed midway is finished by the next one): the retired row's `document_url`
-  and `source_url` are stamped on the owner (`Storage.stamp_duplicates`, the
-  nightly duplicate-content machinery: `alt_urls`, `alt_source_urls`, one line
-  in `reports/duplicate_stamps.jsonl`) so discovery never mints the row again;
-  the owner row gets a `retired_duplicates` audit entry {doc_id, document_url,
-  source_url, previous_sha256, at, note}; the retired row's file (and its
+  and `source_url`, and every URL of its own `alt_urls` and `alt_source_urls`, are
+  stamped on the owner (`Storage.stamp_duplicates`, the nightly duplicate-content
+  machinery: add-only into `alt_urls`, `alt_source_urls`, one line per URL in
+  `reports/duplicate_stamps.jsonl`) so discovery never mints the row again from
+  any of them; the owner row gets a `retired_duplicates` audit entry {doc_id,
+  document_url, source_url, previous_sha256, at, note}, followed by the retired
+  row's own `retired_duplicates` entries (a chained retire keeps the audit of
+  the earlier one; an entry whose doc_id the owner already lists is not added
+  again); the retired row's file (and its
   `html_path` sibling, if any) moves to `raw_orphans/` (mirror tree, never
   deleted: `orphans.move_to_orphans`); the row is removed from its bank's
   manifest under the sidecar lock (`storage.remove_rows_locked`).
@@ -148,6 +152,11 @@ def load_plan(path) -> list[PlanRow]:
     if not rows:
         raise PlanError(f"plan {p}: no rows")
     return rows
+
+
+def _strings(value: Any) -> list[str]:
+    """The non-empty strings of an optional manifest list field."""
+    return [v for v in value or [] if isinstance(v, str) and v]
 
 
 def _now_iso() -> str:
@@ -417,9 +426,16 @@ class _Run:
             return
 
         st = self.storage()
+        # The row's own URLs first, then every alternate it carries (stamped by
+        # the nightly duplicate machinery or an earlier retire onto it): all of
+        # them move to the owner, or discovery would mint the row again from one.
+        # One log line per URL: an alternate is not paired with any page.
+        pairs = [(row.get(URL_KEY) or "", row.get("source_url") or ""),
+                 *((u, "") for u in _strings(row.get("alt_urls"))),
+                 *(("", u) for u in _strings(row.get("alt_source_urls")))]
         _, _, persisted = st.stamp_duplicates(
-            [{"url": row.get(URL_KEY) or "", "source_url": row.get("source_url") or "",
-              "owner_doc_id": owner_id}], LABEL)
+            [{"url": u, "source_url": s, "owner_doc_id": owner_id} for u, s in pairs if u or s],
+            LABEL)
         if owner_id not in persisted:
             raise _RowError(f"owner {owner_id} could not be stamped (row changed?)")
         entry = {"doc_id": plan.doc_id, "document_url": row.get(URL_KEY) or "",
@@ -427,11 +443,17 @@ class _Run:
                  "previous_sha256": row.get("sha256") or "", "at": self.at(),
                  "note": plan.note}
 
+        # A row retired onto this one earlier keeps its audit entry: it moves to
+        # the owner after this row's own entry (chained retire).
+        carried = [e for e in row.get("retired_duplicates") or [] if isinstance(e, dict)]
+
         def audit(r: dict) -> bool:
             current = [e for e in r.get("retired_duplicates") or []]
-            if any(isinstance(e, dict) and e.get("doc_id") == plan.doc_id for e in current):
+            have = {e.get("doc_id") for e in current if isinstance(e, dict)}
+            add = [e for e in (entry, *carried) if e.get("doc_id") not in have]
+            if not add:
                 return False
-            r["retired_duplicates"] = [*current, entry]
+            r["retired_duplicates"] = [*current, *add]
             return True
 
         merge_rows_locked(self.cfg, {owner[SOURCE_KEY]: {owner_id: audit}})
@@ -451,7 +473,9 @@ class _Run:
         remove_rows_locked(self.cfg, {row[SOURCE_KEY]: [plan.doc_id]})
         self._set_sha(plan.doc_id, row.get("sha256") or "", "")
         del self.rows[plan.doc_id]
-        owner.setdefault("retired_duplicates", []).append(entry)
+        mem = owner.setdefault("retired_duplicates", [])
+        have = {e.get("doc_id") for e in mem if isinstance(e, dict)}
+        mem.extend(e for e in (entry, *carried) if e.get("doc_id") not in have)
         res["outcome"] = "retired"
 
 
