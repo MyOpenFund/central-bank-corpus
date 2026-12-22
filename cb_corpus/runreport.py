@@ -23,11 +23,28 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 _SAMPLE_CAP = 5
+_SAMPLE_CHARS = 300
+_FATAL_CHARS = 500
+
+
+def clip(text: object, limit: int) -> str:
+    """`text` when it fits in `limit` characters, else its first whole words and " …".
+
+    Never the start of a word: an error often ends with the host, address or
+    path it could not reach, and half of one is still a detail, but no longer
+    one that a scan of the report can recognise. A text whose first word does
+    not fit gives "…"."""
+    text = str(text)
+    if len(text) <= limit:
+        return text
+    words = re.match(r"(.*)[ \t\r\n]", text[:limit - 1], re.DOTALL)
+    return f"{words.group(1).rstrip()} …".lstrip() if words else "…"
 
 
 def _now() -> str:
@@ -61,14 +78,15 @@ class SourceStats:
         if truncated:
             self.truncated = True
         if len(self.error_samples) < _SAMPLE_CAP:
-            self.error_samples.append(str(msg)[:300])
+            self.error_samples.append(clip(msg, _SAMPLE_CHARS))
 
     def record_skip(self, reason: str, sample: str) -> None:
         """Count one skipped item under `reason`; keep a sample (capped per reason)."""
         self.skipped[reason] = self.skipped.get(reason, 0) + 1
         samples = self.skip_samples.setdefault(reason, [])
         if len(samples) < _SAMPLE_CAP:
-            samples.append(str(sample)[:300])
+            # Not clip(): the sample is often one long URL, of which clip() keeps nothing.
+            samples.append(str(sample)[:_SAMPLE_CHARS])
 
     def record_saved_counts(self, counts: dict) -> None:
         """Fold a storage.save_many-style {status: count} dict into the stats.
@@ -160,9 +178,9 @@ class RunReport:
             "sources": [s.to_dict() for s in self._sources.values()],
         }
         if self._fatal:
-            d["fatal"] = self._fatal[:500]
+            d["fatal"] = clip(self._fatal, _FATAL_CHARS)
         if self._warnings:
-            d["warnings"] = [w[:500] for w in self._warnings]
+            d["warnings"] = [clip(w, _FATAL_CHARS) for w in self._warnings]
         return d
 
     def write(self, path: str) -> None:

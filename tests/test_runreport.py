@@ -1,6 +1,10 @@
 import json
 
-from cb_corpus.runreport import RunReport, SourceStats
+import pytest
+
+from cb_corpus.adapters.base import _ListingTally
+from cb_corpus.bis_bridge import resolve_legacy
+from cb_corpus.runreport import RunReport, SourceStats, clip
 
 
 def test_clean_run_exits_zero_even_with_nothing_new():
@@ -130,3 +134,90 @@ def test_fatal_still_wins_over_degrade():
     r = RunReport("t", "discover")
     r.degrade("x")
     assert r.finish(fatal="boom") == 1
+
+
+# A requests/urllib3 error runs past 300 characters and carries the host it could not reach at
+# its end: the cut must not leave half of that detail, which a reader could no longer recognise.
+_DETAILS = ["192.0.2.203", "store.internal.example:5432", "/srv/private/vault.db",
+            "tok_FAKEFAKEFAKEFAKEFAKEFAKE"]
+
+
+def _around_the_cut(limit, detail):
+    """One message per position of the cut inside `detail` (and just around it)."""
+    for before in range(limit - len(detail) - 3, limit + 2):
+        filler = ("could not connect " * (limit // 18 + 1))[:before - 1]
+        yield f"{filler} {detail} refused, giving up after 5 attempts"
+
+
+def _pieces(detail):
+    """What must never show alone: every start of `detail` of three characters or more."""
+    return [detail[:n] for n in range(3, len(detail))]
+
+
+def _no_half(text, detail):
+    return detail in text or not any(piece in text for piece in _pieces(detail))
+
+
+@pytest.mark.parametrize("detail", _DETAILS)
+def test_a_cut_error_text_never_holds_half_of_a_detail(detail):
+    for limit in (200, 300, 500):
+        for msg in _around_the_cut(limit, detail):
+            cut = clip(msg, limit)
+            assert len(cut) <= limit
+            assert _no_half(cut, detail), cut
+            assert cut == msg or cut.endswith(" …")
+
+
+@pytest.mark.parametrize("detail", _DETAILS)
+def test_samples_and_fatal_are_cut_between_words(detail):
+    for msg in _around_the_cut(300, detail):
+        r = RunReport("central-bank-corpus", "discover")
+        r.source("us").record_fetch_error(msg)
+        assert _no_half(r.source("us").error_samples[0], detail)
+    for msg in _around_the_cut(500, detail):
+        r = RunReport("central-bank-corpus", "discover")
+        r.finish(fatal=msg)
+        assert _no_half(r.to_dict()["fatal"], detail)
+
+
+def test_clip_leaves_a_text_that_fits_alone():
+    text = "Connection refused to 192.0.2.203"
+    assert clip(text, len(text)) == text
+    assert clip(ValueError("boom"), 300) == "boom"
+
+
+def test_clip_of_one_long_word_keeps_none_of_it():
+    assert clip("x" * 301, 300) == "…"
+    assert clip("Timeout: https://example.com/" + "x" * 300, 300) == "Timeout: …"
+
+
+def test_warnings_are_cut_between_words():
+    detail = _DETAILS[0]
+    for msg in _around_the_cut(500, detail):
+        r = RunReport("central-bank-corpus", "discover")
+        r.degrade(msg)
+        r.finish()
+        assert _no_half(r.to_dict()["warnings"][0], detail)
+
+
+@pytest.mark.parametrize("detail", _DETAILS)
+def test_errors_quoted_inside_a_sample_are_cut_between_words(detail):
+    """The walk tally and the BIS bridge shorten an exception to 200 characters before it is
+    quoted in a sample: that cut comes first, so the sample's own cut cannot repair it."""
+    class Refused:
+        def __init__(self, msg):
+            self.exc = ConnectionError(msg)
+
+        def get_text(self, url):
+            raise self.exc
+
+        def head(self, url, allow_redirects=False):
+            raise self.exc
+
+    for msg in _around_the_cut(200 - len("ConnectionError: "), detail):
+        tally = _ListingTally(Refused(msg))
+        with pytest.raises(ConnectionError):
+            tally.get_text("https://www.example.org/list")
+        assert _no_half(tally.last_error, detail)
+        status, _, info = resolve_legacy(Refused(msg), "https://www.bis.org/review/x.htm")
+        assert status == "error" and _no_half(info, detail)
