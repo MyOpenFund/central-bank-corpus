@@ -25,6 +25,9 @@ from .base import BankAdapter, register
 FED = "https://www.federalreserve.gov"
 CAL = FED + "/monetarypolicy/fomccalendars.htm"
 HIST = FED + "/monetarypolicy/fomchistorical{year}.htm"
+#: "Historical Materials by Year": links to every HIST page that exists.
+HIST_INDEX = FED + "/monetarypolicy/fomc_historical_year.htm"
+_HIST_YEAR_RE = r"/fomchistorical(\d{4})\.htm$"
 
 # FOMC minutes (A3). Modern: files/fomcminutes<date>.pdf ; historical (pre-2007):
 # /fomc/minutes/<date>.htm (HTML only, rendered to PDF on save).
@@ -116,14 +119,14 @@ class FedAdapter(BankAdapter):
     }
 
     def _year_pages(self, since: Optional[date]) -> Iterator[tuple[int, str]]:
-        cur = date.today().year
         start = since.year if since else 1994   # FOMC statements began ~1994
         # The calendars page covers ~the last 5 years + current; per-year
-        # historical pages exist only for OLDER years (a year moves to
-        # "historical" ~5 years on). Probing recent historical pages just 404s.
-        yield (cur, CAL)
-        for y in range(start, cur - 5):
-            yield (y, HIST.format(year=y))
+        # historical pages exist only for OLDER years. When a year moves to
+        # "historical" is the Fed's choice: its index says which ones did.
+        yield (date.today().year, CAL)
+        for y in self._listed_years(HIST_INDEX, _HIST_YEAR_RE, context="historical-index"):
+            if y >= start:
+                yield (y, HIST.format(year=y))
 
     def _discover_native(self, doc_type: DocType,
                          since: Optional[date]) -> Iterator[DocRecord]:

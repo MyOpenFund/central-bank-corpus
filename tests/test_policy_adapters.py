@@ -64,6 +64,8 @@ def assert_backfill_agrees(recs):
 RBA_HTML = ('<a href="/publications/smp/2026/feb/">x</a>'
             '<a href="/publications/smp/2025/nov/">y</a>'
             '<a href="/publications/smp/2026/feb/outlook.html">chapter (skip)</a>'
+            '<a href="/monetary-policy/int-rate-decisions/2025/">2025</a>'
+            '<a href="/monetary-policy/rba-board-minutes/2025/">2025</a>'
             '<a href="/media-releases/2025/mr-25-33.html">9 December 2025</a>'
             '<a href="/media-releases/2025/mr-25-18.html">1 July 2025</a>'
             '<a href="/monetary-policy/rba-board-minutes/2025/2025-11-04.html">m</a>'
