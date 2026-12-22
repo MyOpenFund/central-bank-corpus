@@ -449,8 +449,8 @@ BOC_MPR_REPORT_URL = r"/publications/mpr/mpr-\d{4}-\d{2}"
 #: was PUBLISHED. (The slug also names the decision day; it is not used: the
 #: date of this series has always been its publication month.)
 BOC_DELIBERATIONS_URL = r"bankofcanada\.ca/(?P<y>\d{4})/(?P<m>\d{2})/"
-#: Bank of Japan minutes: gYYMMDD.pdf = the last day of the meeting.
-BOJ_MINUTES_URL = r"/g(?P<yy>\d{2})(?P<m>\d{2})(?P<d>\d{2})\.pdf$"
+#: Bank of Japan minutes: gYYMMDD.pdf or .htm = the last day of the meeting.
+BOJ_MINUTES_URL = r"/g(?P<yy>\d{2})(?P<m>\d{2})(?P<d>\d{2})\.(?:pdf|htm)$"
 
 #: Documents whose own URL names a wrong day: (URL pattern, the day the document
 #: itself states). One entry per document, checked on the page by hand; read

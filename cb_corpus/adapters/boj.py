@@ -17,14 +17,14 @@ from .base import register
 from .listing_crawler import ListingCrawlerAdapter
 
 _MINUTES = ("https://www.boj.or.jp/en/mopo/mpmsche_minu/minu_{year}/index.htm",
-            r"g\d{6}\.pdf$")
+            r"g\d{6}\.(?:pdf|htm)$")      # whole years are .htm only (2020)
 
 
 @register("jp")
 class BoJAdapter(ListingCrawlerAdapter):
     def __init__(self, bank, fetcher=None):
-        # Minutes are dated by their file name, gYYMMDD.pdf = the last day of
-        # the meeting (the generic YYYYMMDD reading finds nothing in it).
+        # Minutes are dated by their file name, gYYMMDD.pdf or .htm = the last
+        # day of the meeting (the generic YYYYMMDD reading finds nothing in it).
         super().__init__(bank, fetcher,
                          entries={DocType.A3: [_MINUTES]},
                          year_range=(2015, date.today().year),
@@ -38,4 +38,17 @@ class BoJAdapter(ListingCrawlerAdapter):
             from ..sources.boj_wp import discover_boj_wp
             yield from discover_boj_wp(self.fetcher, since)
             return
-        yield from super()._discover_native(doc_type, since)
+        yield from self._one_per_meeting(super()._discover_native(doc_type, since))
+
+    def _one_per_meeting(self, recs: Iterator[DocRecord]) -> Iterator[DocRecord]:
+        """gYYMMDD.pdf and gYYMMDD.htm are the same minutes: keep the PDF when
+        both are listed, and nothing when either form is already stored."""
+        by_meeting: dict[str, DocRecord] = {}
+        for rec in recs:
+            stem, ext = rec.document_url.rsplit(".", 1)
+            if stem not in by_meeting or ext.lower() == "pdf":
+                by_meeting[stem] = rec
+        known = getattr(self, "_skip_known_url", None)
+        for stem, rec in by_meeting.items():
+            if known is None or not (known(f"{stem}.pdf") or known(f"{stem}.htm")):
+                yield rec
