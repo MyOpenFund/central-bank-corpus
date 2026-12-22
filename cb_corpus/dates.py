@@ -449,8 +449,28 @@ BOC_MPR_REPORT_URL = r"/publications/mpr/mpr-\d{4}-\d{2}"
 #: was PUBLISHED. (The slug also names the decision day; it is not used: the
 #: date of this series has always been its publication month.)
 BOC_DELIBERATIONS_URL = r"bankofcanada\.ca/(?P<y>\d{4})/(?P<m>\d{2})/"
-#: Bank of Japan minutes: gYYMMDD.pdf = the last day of the meeting.
-BOJ_MINUTES_URL = r"/g(?P<yy>\d{2})(?P<m>\d{2})(?P<d>\d{2})\.pdf$"
+#: Bank of Japan minutes: gYYMMDD.pdf or .htm = the last day of the meeting.
+BOJ_MINUTES_URL = r"/g(?P<yy>\d{2})(?P<m>\d{2})(?P<d>\d{2})\.(?:pdf|htm)$"
+
+#: Documents whose own URL names a wrong day: (URL pattern, the day the document
+#: itself states). One entry per document, checked on the page by hand; read
+#: before any rule, by the producers and the `policy-dates` backfill alike.
+URL_DATE_OVERRIDES: tuple[tuple[str, date], ...] = (
+    # FOMC statement of the 27-28 June 2007 meeting: served as 20070618a.htm,
+    # the page is dated "June 28, 2007" and the minutes are 20070628.htm.
+    (r"/newsevents/(?:press/monetary/|pressreleases/monetary)20070618a\.htm$", date(2007, 6, 28)),
+)
+URL_DATE_OVERRIDE = "url-date-override"
+
+
+def override_url_date(url: Optional[str]) -> Optional[DateMatch]:
+    """The day URL_DATE_OVERRIDES gives for `url`, None when it has no entry."""
+    for pattern, day in URL_DATE_OVERRIDES:
+        m = re.search(pattern, url or "", re.I)
+        if m:
+            return DateMatch(day, PRECISION_DAY, m.group(0))
+    return None
+
 
 #: Row fields a rule step may read.
 EVIDENCE_FIELDS = ("title", "document_url", "source_url")
@@ -563,7 +583,8 @@ def infer_policy_date(bank_code: str, doc_type, *, title: Optional[str] = "",
     when the series has none, "not-a-report" when the URL is not a document
     of the series, "no-evidence" when no step finds a date, "conflict" when
     two steps find dates in different periods, else "dated" with the first
-    step's match. Never reads the stored date: what is inferred does not
+    step's match. A URL in URL_DATE_OVERRIDES is "dated" by its entry, the
+    steps are not read. Never reads the stored date: what is inferred does not
     depend on what the row holds today."""
     code = getattr(doc_type, "code", doc_type)
     rule = (POLICY_DATE_RULES if rules is None else rules).get((bank_code, code))
@@ -571,6 +592,9 @@ def infer_policy_date(bank_code: str, doc_type, *, title: Optional[str] = "",
         return Inference(STATUS_NO_RULE)
     if rule.report_pattern and not re.search(rule.report_pattern, document_url or "", re.I):
         return Inference(STATUS_NOT_A_REPORT)
+    known = override_url_date(document_url)
+    if known is not None:
+        return Inference(STATUS_DATED, match=known, rule=URL_DATE_OVERRIDE)
     fields = {"title": title, "document_url": document_url, "source_url": source_url}
     found: list[tuple[DateStep, DateMatch]] = []
     for step in rule.steps:

@@ -539,6 +539,16 @@ def test_fed_statement_parser_modern_and_legacy_paths():
     assert got == ["2008-01-30", "2015-01-28"]
 
 
+def test_fed_statement_of_june_2007_is_dated_by_its_page_not_its_url():
+    """The 28 June 2007 statement is served under a URL that says 18 June."""
+    from cb_corpus.adapters.fed import parse_statement_links
+    html = ('<a href="/newsevents/press/monetary/20070618a.htm">wrong day in the URL</a>'
+            '<a href="/newsevents/pressreleases/monetary20070618a.htm">same, new path</a>'
+            '<a href="/newsevents/press/monetary/20070918a.htm">next statement</a>')
+    assert [d.isoformat() for d, _ in parse_statement_links(html)] == [
+        "2007-06-28", "2007-06-28", "2007-09-18"]
+
+
 def test_fed_statement_parser_includes_historical_boarddocs():
     """A2: pre-2006 statements live at /boarddocs/press/monetary/<yr>/<date>/ -> default.htm."""
     from cb_corpus.adapters.fed import parse_statement_links
@@ -740,6 +750,16 @@ def test_ecb_blog_parser_dedups_by_url_excludes_non_english_and_falls_back_to_la
     assert by_url[labeled][0] == date(2026, 2, 27)       # recovered from <h5> label
     malformed = next(u for u in urls if "blog-untitled" in u)
     assert by_url[malformed][0] is None
+
+
+def test_ecb_blog_post_of_2020_agrees_with_its_label():
+    """`blog200403` under /date/2020/ is 3 April 2020, as the card says, not
+    March 2004."""
+    html = ('<div class="box"><a class="content-box" '
+            'href="/press/blog/date/2020/html/ecb.blog200403~54ecc5988b.en.html">'
+            '<h5>3 April 2020</h5><h3>A post</h3></a></div>')
+    [(d, title, _url)] = parse_blog_items(html, BLOG_INDEX)
+    assert (d, title) == (date(2020, 4, 3), "A post")
 
 
 def test_ecb_blog_discovery_yields_docrecords_day_precision_and_skips_malformed(capsys):

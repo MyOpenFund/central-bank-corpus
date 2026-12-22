@@ -74,7 +74,9 @@ def test_ecb_decisions_statements_accounts_state_day_precision():
 
 
 def test_rba_decisions_and_minutes_state_day_precision():
-    html = ('<a href="/media-releases/2025/mr-25-33.html">9 December 2025</a>'
+    html = ('<a href="/monetary-policy/int-rate-decisions/2025/">2025</a>'
+            '<a href="/monetary-policy/rba-board-minutes/2025/">2025</a>'
+            '<a href="/media-releases/2025/mr-25-33.html">9 December 2025</a>'
             '<a href="/monetary-policy/rba-board-minutes/2025/2025-11-04.html">x</a>')
     ad = get_adapter("au", _Pages({"": html}))
     for dt in (DocType.A1, DocType.A3):

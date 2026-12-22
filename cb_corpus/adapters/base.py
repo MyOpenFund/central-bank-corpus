@@ -12,10 +12,13 @@ listings (A1/A2/A3, B, E, F) by implementing `_discover_native`.
 """
 from __future__ import annotations
 
+import re
 import sys
 from abc import ABC
 from datetime import date
 from typing import Callable, Iterator, Optional
+
+from bs4 import BeautifulSoup
 
 from ..banks import Bank, BIS_63, get_bank
 from ..http import Fetcher
@@ -142,15 +145,40 @@ class BankAdapter(ABC):
         try:
             return self.fetcher.get_text(url)
         except Exception as exc:  # noqa: BLE001 - recorded, not hidden
-            self.errors.append({
-                "bank": self.bank.code,
-                "context": context,
-                "url": url,
-                "error": f"{type(exc).__name__}: {exc}",
-            })
-            print(f"!! discovery fetch FAILED [{self.bank.code} {context}]: "
-                  f"{url} -> {type(exc).__name__}", file=sys.stderr, flush=True)
+            self._record_failure(url, context, type(exc).__name__, str(exc))
             return None
+
+    def _record_failure(self, url: str, context: str, kind: str, detail: str) -> None:
+        """One failed listing: appended to ``self.errors`` and logged."""
+        self.errors.append({
+            "bank": self.bank.code,
+            "context": context,
+            "url": url,
+            "error": f"{kind}: {detail}",
+        })
+        print(f"!! discovery fetch FAILED [{self.bank.code} {context}]: "
+              f"{url} -> {kind}", file=sys.stderr, flush=True)
+
+    def _listed_years(self, index_url: str, link_re: str, *, context: str = "") -> list[int]:
+        """Years whose page the bank's own index links to, ascending.
+
+        `link_re` is matched against each href; its group 1 is the year. A year
+        page is asked for once the bank lists it, never guessed from today's
+        date: a page not published yet answers 404, and a 404 is a failure
+        (every quiet night from 1 January ended degraded). An index that cannot
+        be fetched, or that links to no year at all (redesign, block page
+        served with 200), is recorded in ``self.errors``."""
+        html = self._fetch_text(index_url, context=context)
+        if html is None:
+            return []
+        rx = re.compile(link_re, re.I)
+        years = {int(m.group(1)) for a in BeautifulSoup(html, "lxml").find_all("a", href=True)
+                 if (m := rx.search(a["href"]))}
+        if not years:
+            self._record_failure(index_url, context, "NoYearListed",
+                                 f"no link to a year page on {index_url}")
+        return sorted(years)
+
     def supported_types(self) -> tuple[DocType, ...]:
         extra = (DocType.C1, DocType.D1, DocType.D2)
         return tuple(dict.fromkeys(self.native_types + extra))

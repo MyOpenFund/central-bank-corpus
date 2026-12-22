@@ -43,9 +43,10 @@ def date_from_url(u: str, fmt: str = "auto") -> Optional[date]:
     """Date from an ECB document filename.
 
     `fmt`: "yyyymm" (e.g. fsr/projections), "yymmdd" (e.g. interviews/press conf),
-    "yyyymmdd", or "auto" (8-digit, else 6-digit read as YYYYMM if the year is
-    plausible, else YYMMDD). The section's known format avoids the YYYYMM/YYMMDD
-    ambiguity (e.g. "200612" = 2006-12 vs 2020-06-12). See
+    "yyyymmdd", or "auto" (8-digit, else 6-digit: YYMMDD when that is a day of
+    the `/date/<year>/` folder of the URL, else YYYYMM if the year is plausible,
+    else YYMMDD). The folder, or the section's known format, settles the
+    YYYYMM/YYMMDD ambiguity (e.g. "200612" = 2006-12 vs 2020-06-12). See
     date_and_precision_from_url for how precise the returned date is."""
     return date_and_precision_from_url(u, fmt)[0]
 
@@ -80,6 +81,12 @@ def date_and_precision_from_url(u: str, fmt: str = "auto"
                     pass
             if m6:
                 s = m6[1]
+                folder = re.search(r"/date/(\d{4})/", u)
+                if folder and folder[1] == "20" + s[:2]:
+                    try:
+                        return date(int(folder[1]), int(s[2:4]), int(s[4:6])), "day"
+                    except ValueError:
+                        pass
                 if 1997 <= int(s[:4]) <= date.today().year and 1 <= int(s[4:6]) <= 12:
                     return date(int(s[:4]), int(s[4:6]), 1), "month"
                 return date(2000 + int(s[:2]), int(s[2:4]), int(s[4:6])), "day"

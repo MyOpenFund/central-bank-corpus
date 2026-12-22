@@ -20,7 +20,7 @@ from cb_corpus.models import DocRecord, compute_doc_id
 from cb_corpus.policy_dates import plan_row
 from cb_corpus.storage import Storage
 from cb_corpus.taxonomy import DocType
-from tests.conftest import pdf_body
+from tests.conftest import FIXTURES, pdf_body
 
 
 class _Pages:
@@ -64,6 +64,8 @@ def assert_backfill_agrees(recs):
 RBA_HTML = ('<a href="/publications/smp/2026/feb/">x</a>'
             '<a href="/publications/smp/2025/nov/">y</a>'
             '<a href="/publications/smp/2026/feb/outlook.html">chapter (skip)</a>'
+            '<a href="/monetary-policy/int-rate-decisions/2025/">2025</a>'
+            '<a href="/monetary-policy/rba-board-minutes/2025/">2025</a>'
             '<a href="/media-releases/2025/mr-25-33.html">9 December 2025</a>'
             '<a href="/media-releases/2025/mr-25-18.html">1 July 2025</a>'
             '<a href="/monetary-policy/rba-board-minutes/2025/2025-11-04.html">m</a>'
@@ -200,6 +202,41 @@ def test_boj_minutes_are_dated_from_the_url():
                                          ("2026-05-01", "day", "meeting")]
     assert all(r.date_source == "bank_site" for r in recs)
     assert_backfill_agrees(recs)
+
+
+def test_boj_minutes_listed_as_htm_are_collected():
+    """The real 2020 page: nine meetings, all `.htm`."""
+    page = (FIXTURES / "boj" / "minu_2020.html").read_text(encoding="utf-8")
+    ad = get_adapter("jp", _Pages({"minu_2020": page, "": "<html></html>"}))
+    recs = list(ad._discover_native(DocType.A3, None))
+    assert [_dated(r) for r in recs] == [(d, "day", "meeting") for d in (
+        "2020-12-18", "2020-10-29", "2020-09-17", "2020-07-15", "2020-06-16",
+        "2020-05-22", "2020-04-27", "2020-03-16", "2020-01-21")]
+    assert {r.mime_type for r in recs} == {"text/html"}       # rendered to PDF by Storage
+    assert recs[0].title == "Meeting on December 17 and 18, 2020"
+    assert_backfill_agrees(recs)
+
+
+BOJ_MINU = "https://www.boj.or.jp/en/mopo/mpmsche_minu/minu_2025"
+
+
+@pytest.mark.parametrize("order", [("htm", "pdf"), ("pdf", "htm")])
+def test_boj_meeting_listed_in_both_forms_gives_one_row(order):
+    html = "".join(f'<a href="/en/mopo/mpmsche_minu/minu_2025/g251030.{ext}">'
+                   f'Meeting on October 29 and 30, 2025</a>' for ext in order)
+    html += '<a href="/en/mopo/mpmsche_minu/minu_2025/g250919.htm">September</a>'
+    ad = get_adapter("jp", _Pages({"minu_2025": html, "": "<html></html>"}))
+    urls = [r.document_url for r in ad.discover(DocType.A3)]
+    assert urls == [f"{BOJ_MINU}/g251030.pdf", f"{BOJ_MINU}/g250919.htm"]
+
+
+@pytest.mark.parametrize("stored,listed", [("pdf", "htm"), ("htm", "pdf")])
+def test_boj_meeting_already_stored_in_the_other_form_is_not_a_new_row(stored, listed):
+    html = "".join(f'<a href="/en/mopo/mpmsche_minu/minu_2025/g{d}.{listed}">m</a>'
+                   for d in ("251030", "250919"))
+    ad = get_adapter("jp", _Pages({"minu_2025": html, "": "<html></html>"}))
+    ad._skip_known_url = {f"{BOJ_MINU}/g251030.{stored}"}.__contains__
+    assert [r.document_url for r in ad.discover(DocType.A3)] == [f"{BOJ_MINU}/g250919.{listed}"]
 
 
 def test_boj_date_change_keeps_the_identity():

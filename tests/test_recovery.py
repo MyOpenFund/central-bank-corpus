@@ -179,6 +179,9 @@ def test_rba_adapter_discovers_minutes_and_smp():
             '<a href="/monetary-policy/rba-board-minutes/2025/2025-11-04.html">x</a>',
         "/rba-board-minutes/2010/":
             '<a href="/monetary-policy/rba-board-minutes/2010/05102010.html">y</a>',
+        "/rba-board-minutes/":                                # the index: its year menu
+            '<a href="/monetary-policy/rba-board-minutes/2025/">2025</a>'
+            '<a href="/monetary-policy/rba-board-minutes/2010/">2010</a>',
         "/publications/smp/":
             '<a href="/publications/smp/2026/feb/">s</a>'
             '<a href="/publications/smp/2026/boxes.html">skip</a>',

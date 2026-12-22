@@ -126,7 +126,7 @@ exceptions that depend on the row's own date and precision (`POLICY_DATE_KIND_EX
 
 | Bank | Type | `date_kind` | Precision | Date read from |
 |---|---|---|---|---|
-| `us` | A2 statement, A3 minutes, B1 press conference | `meeting` | day | `YYYYMMDD` in the document URL |
+| `us` | A2 statement, A3 minutes, B1 press conference | `meeting` | day | `YYYYMMDD` in the document URL (one statement is served under a wrong day: `URL_DATE_OVERRIDES`) |
 | `us` | F1 projections | `meeting` — **see the warning below** for the `SEPcompilation` files | day | `YYYYMMDD` in the document URL |
 | `us` | E1 Monetary Policy Report | `publication` | day | `YYYYMMDD` in the document URL |
 | `ecb` | A1 decision, A2 statement, B1 press conference | `meeting` | day | `YYMMDD` in the file name |
@@ -141,7 +141,7 @@ exceptions that depend on the row's own date and precision (`POLICY_DATE_KIND_EX
 | `ca` | A3 summary of deliberations | `publication` | month | `/<YYYY>/<MM>/` of the page URL (the decision day in the slug is not used) |
 | `ca` | E1 Monetary Policy Report, URL with a month only | `period` | month | `/mpr/mpr-YYYY-MM/` |
 | `ca` | E1 Monetary Policy Report, URL with a day | `publication` (the day the report was released) | day | `/mpr/mpr-YYYY-MM-DD/` |
-| `jp` | A3 minutes | `meeting` | day | `gYYMMDD.pdf` (last day of the meeting) |
+| `jp` | A3 minutes | `meeting` | day | `gYYMMDD.pdf` or `.htm` (last day of the meeting) |
 
 > ⚠️ **Federal Reserve individual projections (`us` F1, `…/FOMC<YYYYMMDD>SEPcompilation.pdf`,
 > 53 of the 76 F1 rows on 2026-11-18).** These files are dated at their FOMC meeting like the

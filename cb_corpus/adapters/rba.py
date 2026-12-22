@@ -22,8 +22,9 @@ from ..taxonomy import DocType
 from .base import BankAdapter, register
 
 RBA = "https://www.rba.gov.au"
-RATE_INDEX = RBA + "/monetary-policy/int-rate-decisions/{year}/"
-MINUTES_INDEX = RBA + "/monetary-policy/rba-board-minutes/{year}/"
+# Each series has an index page that links to its year pages, `<index><year>/`.
+RATE_INDEX = RBA + "/monetary-policy/int-rate-decisions/"
+MINUTES_INDEX = RBA + "/monetary-policy/rba-board-minutes/"
 SMP_INDEX = RBA + "/publications/smp/"
 
 _DECISION_RE = re.compile(r"/media-releases/\d{4}/mr-\d{2}-\d+\.html$", re.I)
@@ -128,11 +129,15 @@ class RBAAdapter(BankAdapter):
             date_precision=precision,
         )
 
-    def _walk_years(self, tmpl, parse_fn, dt, label, since, start) -> Iterator[DocRecord]:
-        cur = date.today().year
+    def _walk_years(self, index, parse_fn, dt, label, since, start) -> Iterator[DocRecord]:
+        first = since.year if since else start
         seen: set[str] = set()
-        for y in range(since.year if since else start, cur + 1):
-            src = tmpl.format(year=y)
+        # Any page of the site carries the menus of both series: match the path.
+        year_re = re.escape(index.removeprefix(RBA)) + r"(\d{4})/?$"
+        for y in self._listed_years(index, year_re, context=f"{dt.code}-index"):
+            if y < first:
+                continue
+            src = f"{index}{y}/"
             html = self._fetch_text(src, context=f"{dt.code}-year")
             if html is None:
                 continue
