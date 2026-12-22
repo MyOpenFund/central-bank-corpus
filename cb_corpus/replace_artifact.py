@@ -159,6 +159,18 @@ def _strings(value: Any) -> list[str]:
     return [v for v in value or [] if isinstance(v, str) and v]
 
 
+def _new_entries(current: list, entries) -> list[dict]:
+    """The `retired_duplicates` entries of `entries` whose doc_id is neither
+    in `current` nor earlier in `entries` (first one wins)."""
+    have = {e.get("doc_id") for e in current if isinstance(e, dict)}
+    out = []
+    for e in entries:
+        if e.get("doc_id") not in have:
+            have.add(e.get("doc_id"))
+            out.append(e)
+    return out
+
+
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
@@ -447,16 +459,24 @@ class _Run:
         # the owner after this row's own entry (chained retire).
         carried = [e for e in row.get("retired_duplicates") or [] if isinstance(e, dict)]
 
+        stamped: dict[str, list] = {}
+
         def audit(r: dict) -> bool:
+            # `r` is the owner as re-read under the lock, already stamped: its
+            # alternates refresh the in-memory owner (below), so a later row of
+            # the same plan retiring THIS owner carries them on.
+            for key in ("alt_urls", "alt_source_urls"):
+                if key in r:
+                    stamped[key] = list(r[key] or [])
             current = [e for e in r.get("retired_duplicates") or []]
-            have = {e.get("doc_id") for e in current if isinstance(e, dict)}
-            add = [e for e in (entry, *carried) if e.get("doc_id") not in have]
+            add = _new_entries(current, (entry, *carried))
             if not add:
                 return False
             r["retired_duplicates"] = [*current, *add]
             return True
 
         merge_rows_locked(self.cfg, {owner[SOURCE_KEY]: {owner_id: audit}})
+        owner.update(stamped)
 
         for p in paths:
             if not p.exists():
@@ -474,8 +494,7 @@ class _Run:
         self._set_sha(plan.doc_id, row.get("sha256") or "", "")
         del self.rows[plan.doc_id]
         mem = owner.setdefault("retired_duplicates", [])
-        have = {e.get("doc_id") for e in mem if isinstance(e, dict)}
-        mem.extend(e for e in (entry, *carried) if e.get("doc_id") not in have)
+        mem.extend(_new_entries(mem, (entry, *carried)))
         res["outcome"] = "retired"
 
 

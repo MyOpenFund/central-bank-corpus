@@ -813,3 +813,79 @@ def test_retire_with_no_alternates_stamps_only_the_row_urls(tmp_path, alts):
     assert o["alt_urls"] == [ghost["document_url"]]
     assert "alt_source_urls" not in o                       # ghost had no source_url
     assert [e["doc_id"] for e in o["retired_duplicates"]] == ["ghost"]
+
+
+def test_chained_retire_in_one_plan_carries_the_first_row_urls(tmp_path):
+    # Same chain as above, but in ONE run: the second retire reads the middle
+    # row from memory, which must already hold what the first retire stamped.
+    owner = _row("owner", "it", content=OWNER, doc_type="C1")
+    mid = _row("mid", "it", content=GOOD, doc_type="C1")
+    first = _row("first", "it", content=EMPTY, doc_type="C1",
+                 source_url="https://it.example/first.htm",
+                 alt_urls=["https://mirror.example/first-alt.pdf"])
+    cfg = _setup(tmp_path, [(owner, OWNER), (mid, GOOD), (first, EMPTY)])
+    s = replace_artifacts(cfg, _plan(tmp_path, [["first", "retire", "duplicate-of:mid", "1"],
+                                                ["mid", "retire", "duplicate-of:owner", "2"]]),
+                          write=True, fetcher=FakeFetcher())
+    assert [_one(s, d)["outcome"] for d in ("first", "mid")] == ["retired", "retired"]
+    o = _rows(cfg)["owner"]
+    assert o["alt_urls"] == [mid["document_url"], first["document_url"],
+                             "https://mirror.example/first-alt.pdf"]
+    assert o["alt_source_urls"] == ["https://it.example/first.htm"]
+    assert [e["doc_id"] for e in o["retired_duplicates"]] == ["mid", "first"]
+
+
+def test_retire_killed_after_stamping_is_finished_by_a_rerun(tmp_path, monkeypatch):
+    import cb_corpus.replace_artifact as ra
+
+    def build(root):
+        owner = _row("owner", "it", content=OWNER, doc_type="C1")
+        ghost = _row("ghost", "it", content=EMPTY, doc_type="C1",
+                     source_url="https://it.example/ghost.htm",
+                     alt_urls=["https://mirror.example/g1.pdf", "https://mirror.example/g2.pdf"])
+        ghost["alt_source_urls"] = ["https://it.example/ghost-old.htm"]
+        ghost["retired_duplicates"] = [{"doc_id": "older", "document_url": "https://x/older.pdf",
+                                        "source_url": "", "previous_sha256": "", "at": "t",
+                                        "note": "earlier"}]
+        root.mkdir()
+        return _setup(root, [(owner, OWNER), (ghost, EMPTY)])
+
+    plan = [["ghost", "retire", "duplicate-of:owner", "n"]]
+    now = "2026-12-22T00:00:00+00:00"
+    clean = build(tmp_path / "clean")
+    replace_artifacts(clean, _plan(tmp_path, plan, "clean.csv"), write=True,
+                      fetcher=FakeFetcher(), now=now)
+
+    cfg = build(tmp_path / "killed")
+    real = ra.move_to_orphans
+
+    def die(*a, **k):
+        raise RuntimeError("killed")
+    monkeypatch.setattr(ra, "move_to_orphans", die)
+    s1 = replace_artifacts(cfg, _plan(tmp_path, plan, "k1.csv"), write=True,
+                           fetcher=FakeFetcher(), now=now)
+    assert _one(s1, "ghost")["outcome"] == "error"
+    monkeypatch.setattr(ra, "move_to_orphans", real)
+    s2 = replace_artifacts(cfg, _plan(tmp_path, plan, "k2.csv"), write=True,
+                           fetcher=FakeFetcher(), now=now)
+    assert _one(s2, "ghost")["outcome"] == "retired"
+    assert _rows(cfg) == _rows(clean)
+
+
+def test_retire_logs_one_stamp_line_per_url(tmp_path):
+    owner = _row("owner", "it", content=OWNER, doc_type="C1")
+    ghost = _row("ghost", "it", content=EMPTY, doc_type="C1",
+                 source_url="https://it.example/ghost.htm",
+                 alt_urls=["https://mirror.example/g1.pdf"])
+    ghost["alt_source_urls"] = ["https://it.example/ghost-old.htm"]
+    cfg = _setup(tmp_path, [(owner, OWNER), (ghost, EMPTY)])
+    replace_artifacts(cfg, _plan(tmp_path, [["ghost", "retire", "duplicate-of:owner", "n"]]),
+                      write=True, fetcher=FakeFetcher())
+    lines = [json.loads(x) for x in
+             (cfg.reports_dir / "duplicate_stamps.jsonl").read_text().splitlines()]
+    assert [(x["url"], x["source_url"]) for x in lines] == [
+        (ghost["document_url"], "https://it.example/ghost.htm"),
+        ("https://mirror.example/g1.pdf", ""),
+        ("", "https://it.example/ghost-old.htm")]
+    assert {x["owner_doc_id"] for x in lines} == {"owner"}
+    assert {x["label"] for x in lines} == {"replace-artifact"}
