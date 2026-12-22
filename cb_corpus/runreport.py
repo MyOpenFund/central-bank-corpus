@@ -11,6 +11,11 @@ Doctrine: a run that did no useful work must never exit 0.
   3 = degraded = any truncation, OR zero useful work (zero new documents)
       while errors occurred (save errors and/or fetch errors) —
       recovered transient errors alongside actual new documents do NOT degrade.
+      Callers add two degrading rules through `truncated` and `degrade()`
+      (TASK-72): a native walk whose every listing request failed is
+      truncated; a source whose failed downloads exceed
+      Config.source_max_failed_fraction (with at least source_min_failed of
+      them) degrades the run (pipeline.judge_failure_share).
 Skips (`SourceStats.record_skip`) are counted for visibility only and never
 affect the exit code.
 """
@@ -69,11 +74,14 @@ class SourceStats:
         """Fold a storage.save_many-style {status: count} dict into the stats.
 
         Its "bad-content" key is a sub-count of "error" (save_many), so it
-        feeds `bad_content` and is left out of docs_seen."""
+        feeds `bad_content` and is left out of docs_seen; so is
+        "error-quarantined" (failed retries of already-quarantined URLs,
+        which only pipeline.judge_failure_share reads)."""
         self.docs_new += counts.get("saved", 0)
         self.docs_failed += counts.get("error", 0)
         self.bad_content += counts.get("bad-content", 0)
-        self.docs_seen += sum(v for k, v in counts.items() if k != "bad-content")
+        self.docs_seen += sum(v for k, v in counts.items()
+                              if k not in ("bad-content", "error-quarantined"))
 
     def to_dict(self) -> dict:
         return {
