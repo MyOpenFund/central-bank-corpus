@@ -381,7 +381,9 @@ weekly run reads corrected dates. Expect exactly this, and nothing else:
   not UTC, so the 01:00-CEST Monday run lands in Monday's directory instead of
   clobbering Sunday's full-sweep logs), one summary line `OK n/n` or
   `PARTIAL k/n FAILED: <codes>` in `nas_runs.log`, and a `data: NAS sync
-  <date>` commit on GitHub when discovery changed. The same directory also
+  <date>` commit on GitHub when discovery changed and the run was clean
+  (`OK n/n`, exit 0); a `PARTIAL` night exits 3 and pushes nothing, the next
+  clean night commits its state (§6). The same directory also
   holds `catalogs.log` (tee'd stdout+stderr of the bis-sitemap/RePEc phases —
   survives a Dockge Update mid-run, unlike a traceback that only ever hit the
   terminal) and a `[sync] bis-sitemap OK` heartbeat line in `nas_runs.log`
@@ -455,6 +457,11 @@ restore, a manual edit, a stale seed re-applied), the next successful run
 will commit that regression as-is. The only push-side guard is the
 per-manifest JSON validation from the H1 hardening pass — a *malformed*
 manifest is refused, a *valid-but-stale* one is not detected as such.
+
+The commits are authored and committed by a bot identity, `cb-corpus-nas
+<cb-corpus-nas@noreply.invalid>` (the repo is public: no personal address).
+Set `STATE_GIT_NAME` / `STATE_GIT_EMAIL` in the stack's environment to use
+another one; nothing needs to be set for the default.
 
 ## 7. Code updates
 
