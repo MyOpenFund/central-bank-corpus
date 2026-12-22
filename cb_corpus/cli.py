@@ -212,6 +212,13 @@ def _main(argv: list[str] | None) -> int:
     c.add_argument("--dry-run", action="store_true",
                    help="Show what would be converted without running Chrome.")
 
+    bst = sub.add_parser("bis-speech-text",
+                         help="Re-print stored HTML-only BIS speeches from their speech "
+                              "text, offline (TASK-74.1). Dry run unless --write; exit 3 "
+                              "when a row has no text, no stored page or failed to print.")
+    bst.add_argument("--write", action="store_true",
+                     help="Replace the PDFs and append reports/bis_speech_text.jsonl.")
+
     sub.add_parser("retry-html",
                    help="Retry every still-failed text/html with escalating "
                         "strategies; write data/failed_urls.txt at the end.")
@@ -473,6 +480,12 @@ def _main(argv: list[str] | None) -> int:
         counts = convert_existing(dry_run=args.dry_run)
         print("convert-html:", counts)
         return 0
+
+    if args.cmd == "bis-speech-text":
+        from . import bis_speech_text_migrate as bst_mod
+        counts = bst_mod.migrate_speech_text(bst_mod.Config(), write=args.write)
+        print("bis-speech-text:", counts, "(dry run)" if not args.write else "")
+        return bst_mod.exit_code(counts)
 
     if args.cmd == "retry-html":
         counts = retry_failed()

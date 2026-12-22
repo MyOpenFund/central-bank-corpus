@@ -37,10 +37,14 @@ from typing import Callable, Iterable, Iterator, Mapping, Optional
 from .config import Config
 from .filelock import locked_sidecar
 from .http import Fetcher
-from .htmlpdf import RenderRefused, render_allowed, render_url_to_pdf
+from .htmlpdf import (RenderRefused, render_allowed, render_local_html_to_pdf,
+                      render_url_to_pdf)
 from .models import PRODUCER_HINT, SOURCE_KEY, URL_KEY, DocRecord, check_contract_row
 from .pdfcheck import check_pdf_bytes, has_pdf_magic
 from .quarantine import Quarantine
+from .sources.bis_speech_text import (SpeechTextMissing, is_bis_speech_page, speech_occasion,
+                                      speech_text_document)
+from .taxonomy import DocType
 
 
 class ContentCheckFailed(RuntimeError):
@@ -121,7 +125,8 @@ def pdf_file_problem(path: Path, cfg: Config) -> Optional[str]:
 
 def render_pdf_checked(pdf_path: Path, cfg: Config,
                        render: Callable[[Path], None], *, url: str,
-                       label: str = "storage") -> None:
+                       label: str = "storage",
+                       kept: str = "HTML kept as the artifact") -> None:
     """Produce `pdf_path` with `render` (one headless-Chrome run writing the
     path it is given), atomically and checked (issue #21, A3). The one
     render path of Storage.save(), convert-html and retry-html.
@@ -144,13 +149,48 @@ def render_pdf_checked(pdf_path: Path, cfg: Config,
                                   require_eof=cfg.pdf_require_eof)
         if problem:
             print(f"[{label}] render output rejected for {url}: {problem} "
-                  f"(HTML kept as the artifact)", file=sys.stderr, flush=True)
+                  f"({kept})", file=sys.stderr, flush=True)
             raise RuntimeError(f"render output rejected for {url}: {problem}")
         with tmp.open("rb") as fh:
             os.fsync(fh.fileno())
         os.replace(tmp, pdf_path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def is_bis_speech_row(doc_type, document_url: str) -> bool:
+    """An HTML-only BIS speech (TASK-74.1): C1 and a www.bis.org/speeches/
+    page, not its PDF. `doc_type` is a DocType or its manifest string."""
+    code = doc_type.code if isinstance(doc_type, DocType) else doc_type
+    return code == DocType.C1.code and is_bis_speech_page(document_url or "")
+
+
+def print_bis_speech(page: bytes, pdf_path: Path, cfg: Config, *, title: str,
+                     date_text: str, url: str, label: str = "storage") -> tuple[int, str]:
+    """Print the speech text of the stored BIS page `page` to `pdf_path`
+    (TASK-74.1): speech_occasion (Config.bis_speech_occasion_selector) and
+    speech_text_document (Config.bis_speech_text_selector /
+    bis_speech_min_words), then a local Chrome print through
+    render_pdf_checked (temp sibling, PDF check, atomic move). No network.
+    Returns the word count of the extract and the occasion line ("" when the
+    page has none, which is not a failure). SpeechTextMissing propagates
+    before Chrome runs; a failed print raises (RuntimeError, RenderRefused)
+    and leaves `pdf_path` as it was. The one print path of Storage.save,
+    convert-html, retry-html and bis-speech-text."""
+    occasion = speech_occasion(page, selector=cfg.bis_speech_occasion_selector,
+                               text_selector=cfg.bis_speech_text_selector)
+    doc = speech_text_document(page, title=title, occasion=occasion, date_text=date_text,
+                               selector=cfg.bis_speech_text_selector,
+                               min_words=cfg.bis_speech_min_words, source_url=url)
+    render_pdf_checked(pdf_path, cfg, lambda tmp: render_local_html_to_pdf(doc, tmp),
+                       url=url, label=label, kept="previous PDF, if any, left in place")
+    return speech_words(doc), occasion
+
+
+def speech_words(doc: bytes) -> int:
+    """Words of a speech-text document's body (for counts and dry runs)."""
+    text = re.sub(rb"<[^>]+>", b" ", doc.split(b"</head>", 1)[-1])
+    return len(text.split())
 
 
 # Storage.reindex() status for an on-disk .pdf that fails the PDF check
@@ -727,6 +767,10 @@ class Storage:
         # candidate URL served bytes that failed the content check (or could
         # not be fetched). save_many() prints the batch's own count.
         self.content_rejected = 0
+        # HTML-only BIS speech pages whose speech text was not found
+        # (TASK-74.1): each is also a content rejection; bis-sitemap
+        # degrades the run on the first one (a template change).
+        self.bis_text_missing = 0
         # sha256 -> doc_id of the row that owns that content, not just a
         # membership set: a same-bytes save under a different doc_id needs to
         # report WHICH existing doc_id matched (`skip:duplicate-content:<id>`)
@@ -1252,7 +1296,36 @@ class Storage:
             return f"skip:duplicate-content:{owner}"
 
         is_html = mime.startswith("text/html") or mime.startswith("application/xhtml")
-        if is_html:
+        if is_html and self.cfg.html_to_pdf and is_bis_speech_row(rec.doc_type, rec.document_url):
+            # TASK-74.1: keep the fetched page at html_path, print only its
+            # speech text (no site menu). Printed FIRST: a page without the
+            # text, or a failed print, writes nothing and fails the record,
+            # so the menu never becomes the artifact.
+            rec.mime_type = "text/html"
+            html_path = self.target_path(rec)
+            pdf_path = self.target_path(DocRecord(
+                bank_code=rec.bank_code, doc_type=rec.doc_type, title=rec.title,
+                document_url=rec.document_url, date=rec.date,
+                mime_type="application/pdf"))
+            try:
+                print_bis_speech(content, pdf_path, self.cfg, title=rec.title,
+                                 date_text=rec.date.isoformat() if rec.date else "",
+                                 url=rec.document_url)
+            except SpeechTextMissing as exc:
+                self.bis_text_missing += 1
+                self.content_rejected += 1
+                raise ContentCheckFailed(
+                    f"content check failed: BIS speech text not found ({exc}) -- "
+                    f"{rec.document_url}") from exc
+            except Exception as exc:  # noqa: BLE001 - re-raised as the record's failure
+                raise RuntimeError(f"BIS speech print failed for {rec.document_url}: "
+                                   f"{type(exc).__name__}: {exc}") from exc
+            html_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_bytes(html_path, content)
+            rec.html_path = self.cfg.stored_path(html_path)
+            rec.mime_type = "application/pdf"
+            path = pdf_path
+        elif is_html:
             # Always preserve the source HTML — it's our fallback if the PDF
             # rendering is missing or unsatisfactory.
             rec.mime_type = "text/html"

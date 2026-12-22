@@ -768,18 +768,44 @@ def test_html_speech_is_saved_once(tmp_path, monkeypatch):
     assert len(_rows(tmp_path, "nl")) == 1
 
 
-def test_html_speech_whose_render_fails_keeps_the_html(tmp_path, monkeypatch):
+def test_html_speech_without_speech_text_is_refused_and_degrades(tmp_path, monkeypatch):
+    """TASK-74.1 (supersedes "a failed render keeps the HTML"): with rendering
+    on, a speech page is printed from its speech text only; a page without
+    it (this fixture has no `article div.text__component`) is a content
+    failure, not a row holding the site menu, and the run ends degraded."""
     _storage(tmp_path)
     _html_site(monkeypatch, _twin_site([NL], {NL: NL_HTML}))
-    monkeypatch.setattr("cb_corpus.storage.render_allowed", lambda *a, **k: None)
-
-    def boom(self, url, path):
-        raise RuntimeError("chrome died")
-    monkeypatch.setattr(Storage, "_render_pdf", boom)
+    report = RunReport("central-bank-corpus", "bis-sitemap")
     pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=False,
-                             config=Config(data_dir=tmp_path), today=date(2026, 12, 10))
+                             config=Config(data_dir=tmp_path), report=report,
+                             today=date(2026, 12, 10))
+    assert _rows(tmp_path, "nl") == []
+    assert report.finish() == 3
+    assert any("without speech text" in w for w in report.to_dict().get("warnings", []))
+
+
+def test_html_speech_with_speech_text_prints_it_and_ends_ok(tmp_path, monkeypatch):
+    """TASK-74.1: the page is kept at html_path, the PDF is the local print
+    of its speech text only, and the run is clean."""
+    _storage(tmp_path)
+    text = "<article><div class='text__component'><p>" + "inclusion " * 150 + "</p></div></article>"
+    page = NL_HTML.replace("</body>", text + "</body>")
+    assert page != NL_HTML
+    _html_site(monkeypatch, _twin_site([NL], {NL: page}))
+    printed = []
+
+    def fake_local(html, output, **kw):
+        printed.append(html)
+        output.write_bytes(pdf_body(b"%PDF-1.4 local"))
+    monkeypatch.setattr("cb_corpus.storage.render_local_html_to_pdf", fake_local)
+    report = RunReport("central-bank-corpus", "bis-sitemap")
+    pipeline.run_bis_sitemap(since=date(2026, 1, 1), dry_run=False,
+                             config=Config(data_dir=tmp_path), report=report,
+                             today=date(2026, 12, 10))
     (row,) = _rows(tmp_path, "nl")
-    assert row["mime_type"] == "text/html"
+    assert row["mime_type"] == "application/pdf" and row["html_path"].endswith(".html")
+    assert len(printed) == 1 and b"inclusion inclusion" in printed[0]
+    assert report.finish() == 0
 
 
 def test_twin_of_an_html_speech_is_stamped_on_its_row(tmp_path, monkeypatch):

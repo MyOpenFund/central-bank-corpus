@@ -24,8 +24,9 @@ from typing import Optional
 from .config import Config
 from .htmlpdf import RenderRefused, chrome_print_to_pdf, find_chrome, render_allowed
 from .models import SOURCE_KEY, URL_KEY
-from .storage import (apply_row_updates, iter_manifest_rows, pdf_file_problem,
-                      render_pdf_checked)
+from .sources.bis_speech_text import SpeechTextMissing
+from .storage import (apply_row_updates, is_bis_speech_row, iter_manifest_rows,
+                      pdf_file_problem, print_bis_speech, render_pdf_checked)
 
 
 def _try_strategy(chrome: str, url: str, output: Path,
@@ -129,6 +130,31 @@ def retry_failed(config: Optional[Config] = None,
             counts["skip"] = counts.get("skip", 0) + 1
             continue
         pdf_path = html_path.with_suffix(".pdf")
+        if is_bis_speech_row(row.get("doc_type"), url):
+            # TASK-74.1: printed offline from the stored page's speech text,
+            # before the "already-pdf" adoption below (an old PDF there may be
+            # a live print with the site menu) and without render_allowed (no
+            # URL is opened). No escalating strategies: it is not a network
+            # problem.
+            try:
+                print_bis_speech(html_path.read_bytes(), pdf_path, cfg,
+                                 title=row.get("title") or "", date_text=row.get("date") or "",
+                                 url=url, label="retry-html")
+            except SpeechTextMissing as exc:
+                counts["no-text"] = counts.get("no-text", 0) + 1
+                print(f"[retry-html] no speech text in {html_path}: {exc}",
+                      file=sys.stderr, flush=True)
+                continue
+            except Exception as exc:  # noqa: BLE001 - counted and listed
+                failures.append((url, row.get(SOURCE_KEY) or "?"))
+                counts["still-fail"] = counts.get("still-fail", 0) + 1
+                print(f"[retry-html] BIS speech print failed for {url}: {exc}",
+                      file=sys.stderr, flush=True)
+                continue
+            updates[row["doc_id"]] = ("application/pdf", cfg.stored_path(pdf_path),
+                                      cfg.stored_path(html_path))
+            counts["recovered"] = counts.get("recovered", 0) + 1
+            continue
         # Reconcile: if a previously-killed retry already produced the PDF,
         # just update the manifest. Avoids redoing 4+ minutes of Chrome work.
         # Only a PDF that passes the content check is adopted (issue #21):
