@@ -346,3 +346,17 @@ def test_the_bis_rule_leaves_quarantined_retries_out_too(tmp_path):
     cfg = Config(data_dir=tmp_path)
     assert pipeline.mass_failure({"saved": 3, "error": 44, "error-quarantined": 44}, cfg) is None
     assert pipeline.mass_failure({"saved": 20, "error": 50, "error-quarantined": 44}, cfg)
+
+
+def test_is_held_by_the_night_threshold_whatever_the_retry_bypass(tmp_path, monkeypatch):
+    from cb_corpus.quarantine import Quarantine
+    monkeypatch.setenv("QUARANTINE_AFTER_NIGHTS", "3")
+    q = Quarantine(Config(data_dir=tmp_path))
+    url = "https://ex.test/dying.pdf"
+    for night in ("2026-12-18", "2026-12-19"):
+        q.record_failure(url, night)
+    assert not q.is_held(url)                       # two nights: not yet
+    q.record_failure(url, "2026-12-20")
+    monkeypatch.setenv("QUARANTINE_RETRY", "1")
+    assert q.is_held(url) and not q.is_quarantined(url)   # held, but retried on Sunday
+    assert q.skipped_count() == 0                   # is_held never counts a skip
