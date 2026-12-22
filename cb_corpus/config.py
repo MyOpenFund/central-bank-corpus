@@ -250,6 +250,14 @@ class Config:
     # night from alarming.
     bis_max_failed_fraction: float = 0.2
     bis_min_failed: int = 5
+    # The same rule for every other source (TASK-72, Marc 2026-12-22): a
+    # bank whose failed downloads number at least `source_min_failed` AND
+    # exceed `source_max_failed_fraction` of its downloads tried (saved +
+    # failed) ends the run degraded (rc 3), even with new documents
+    # (pipeline.judge_failure_share). Before, one new document hid any
+    # number of failures (review 12-21 I5: 1 new + 40 failed = rc 0).
+    source_max_failed_fraction: float = 0.2
+    source_min_failed: int = 5
     render_blocked_networks: tuple[str, ...] = (
         "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
         "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4",
@@ -300,7 +308,8 @@ class Config:
                 f"Config.bis_drupal_floor must be a date, got {self.bis_drupal_floor!r}")
         for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every",
                      "bis_twin_days", "bis_unbridged_match_days", "bis_held_fallback_days",
-                     "bis_bridge_max_consecutive_errors", "bis_min_failed"):
+                     "bis_bridge_max_consecutive_errors", "bis_min_failed",
+                     "source_min_failed"):
             v = getattr(self, name)
             low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days",
                                 "bis_unbridged_match_days", "bis_held_fallback_days") else 1
@@ -308,7 +317,7 @@ class Config:
                 raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
 
         for name in ("bis_bridge_min_title_match", "bis_twin_min_match",
-                     "bis_max_failed_fraction"):
+                     "bis_max_failed_fraction", "source_max_failed_fraction"):
             t = getattr(self, name)
             if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
                 raise ValueError(f"Config.{name} must be in (0, 1], got {t!r}")

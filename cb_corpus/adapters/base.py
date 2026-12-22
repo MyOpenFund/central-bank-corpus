@@ -208,7 +208,7 @@ class BankAdapter(ABC):
             # before migration would re-download papers found under new URLs.
             # fr and se opted in before their migration was applied (see that doc).
             if doc_type in self.native_types:
-                recs = self._discover_native(doc_type, since)
+                recs = self._walk_native(doc_type, since)
                 # Zero re-download after migration: a native scraper often finds a
                 # paper under a different URL than its v2 RePEc-era row, so its
                 # doc_id differs and save() (which dedups by doc_id/sha256, not URL)
@@ -243,11 +243,47 @@ class BankAdapter(ABC):
             # type/adapter that relies on re-yielding an already-known URL to
             # pick up changed content (audited: no adapter re-fetches a stable
             # URL for that purpose; see fix/silent-series task-1 report).
-            recs = self._discover_native(doc_type, since)
+            recs = self._walk_native(doc_type, since)
             skip = getattr(self, "_skip_known_url", None)
             if skip is not None:
                 recs = (r for r in recs if not skip(r.document_url))
             yield from recs
+
+    def _walk_native(self, doc_type: DocType,
+                     since: Optional[date]) -> Iterator[DocRecord]:
+        """`_discover_native`, with its listing requests tallied (TASK-72,
+        Marc 2026-12-22, option B): when EVERY `get_text` of the walk failed
+        (the site blocks us, or every listing URL is gone), one error marked
+        `blocked` is recorded in ``self.errors`` -- the pipeline turns it into
+        a truncation, so the run ends rc 3 whatever other banks found. Some
+        failed requests among successful ones are logged only (a missing year
+        page, a dead link): they do not change the exit code.
+
+        The tally wraps ``self.fetcher`` for the walk only, so it sees every
+        walker (bespoke source modules included) without changing them; a
+        walk stopped early (generator closed) is not judged."""
+        inner = self.fetcher
+        tally = _ListingTally(inner)
+        self.fetcher = tally
+        try:
+            yield from self._discover_native(doc_type, since)
+        finally:
+            self.fetcher = inner
+        context = f"{doc_type.code} listing"
+        if tally.asked and tally.failed == tally.asked:
+            self.errors.append({
+                "bank": self.bank.code, "context": context, "url": tally.last_failed,
+                "error": (f"Blocked: every listing request failed ({tally.failed} of "
+                          f"{tally.asked}), last: {tally.last_error}"),
+                "blocked": True,
+            })
+            print(f"!! discovery BLOCKED [{self.bank.code} {context}]: every listing "
+                  f"request failed ({tally.failed} of {tally.asked})",
+                  file=sys.stderr, flush=True)
+        elif tally.failed:
+            print(f"[{self.bank.code} {context}] {tally.failed} of {tally.asked} "
+                  f"listing request(s) failed (logged only; last: {tally.last_failed})",
+                  file=sys.stderr, flush=True)
 
     def discover_all(self, scope: tuple[DocType, ...] = FULL_SCOPE,
                      since: Optional[date] = None,
@@ -272,6 +308,29 @@ class BankAdapter(ABC):
         six-weekly one.
         """
         return expected_for_year(self.expected_per_year.get(doc_type), year)
+
+
+class _ListingTally:
+    """A fetcher proxy counting `get_text` calls and failures (see
+    BankAdapter._walk_native); every other attribute is the wrapped one's."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.asked = self.failed = 0
+        self.last_failed = ""
+        self.last_error = ""
+
+    def get_text(self, url, *args, **kwargs):
+        self.asked += 1
+        try:
+            return self._inner.get_text(url, *args, **kwargs)
+        except Exception as exc:
+            self.failed += 1
+            self.last_failed, self.last_error = url, f"{type(exc).__name__}: {exc}"[:200]
+            raise
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
 
 
 @register(*[b.code for b in BIS_63])

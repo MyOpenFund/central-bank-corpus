@@ -86,7 +86,14 @@ def _discover_and_save_bank(code: str, fetcher: Fetcher, storage: Storage,
         s = report.source(code)
         s.record_saved_counts(counts)
         for e in adapter.errors:
-            s.record_fetch_error(f"{e.get('context', '?')}: {e.get('error', str(e))}" if isinstance(e, dict) else str(e))
+            if isinstance(e, dict):
+                # A walk whose every listing request failed (TASK-72, option
+                # B) is a truncation: rc 3 whatever other banks found.
+                s.record_fetch_error(f"{e.get('context', '?')}: {e.get('error', str(e))}",
+                                     truncated=bool(e.get("blocked")))
+            else:
+                s.record_fetch_error(str(e))
+        judge_failure_share(code, counts, storage.cfg, report)
     return counts, adapter.errors
 
 
@@ -223,7 +230,9 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
 
 
 def mass_failure(counts: dict[str, int], cfg: Config,
-                 detail_failures: int = 0, examined: int = 0) -> Optional[str]:
+                 detail_failures: int = 0, examined: int = 0, *,
+                 frac: Optional[float] = None,
+                 floor: Optional[int] = None) -> Optional[str]:
     """Why a `bis-sitemap` walk + save batch must not read as a clean run,
     or None.
 
@@ -235,10 +244,14 @@ def mass_failure(counts: dict[str, int], cfg: Config,
       downloads tried (saved + error) -- never diluted by the pages the walk
       re-reads every night without saving them (~91 BIS-own speeches);
     - pages: speech pages that could not be fetched or decided over pages
-      examined."""
+      examined.
+
+    `frac` / `floor` default to the BIS settings (bis_max_failed_fraction,
+    bis_min_failed); judge_failure_share passes the per-source ones."""
     downloads, saved = counts.get("error", 0), counts.get("saved", 0)
     examined = max(examined, detail_failures)
-    frac, floor = cfg.bis_max_failed_fraction, cfg.bis_min_failed
+    frac = cfg.bis_max_failed_fraction if frac is None else frac
+    floor = cfg.bis_min_failed if floor is None else floor
     why = []
     if downloads >= floor and downloads > frac * (downloads + saved):
         why.append(f"{downloads} of {downloads + saved} downloads failed")
@@ -248,6 +261,21 @@ def mass_failure(counts: dict[str, int], cfg: Config,
         return None
     return (f"{'; '.join(why)} (> {frac:.0%}; see download_errors.jsonl and "
             f"the run's error samples)")
+
+
+def judge_failure_share(code: str, counts: dict[str, int], cfg: Config,
+                        report: Optional[RunReport]) -> Optional[str]:
+    """The BIS failure-share rule for any source (TASK-72): when `code`'s
+    failed downloads number at least Config.source_min_failed and exceed
+    Config.source_max_failed_fraction of its downloads tried, the run is
+    degraded (rc 3) even if documents were new. Returns the reason, or None."""
+    why = mass_failure(counts, cfg, frac=cfg.source_max_failed_fraction,
+                       floor=cfg.source_min_failed)
+    if why:
+        print(f"{code}: {why}", file=sys.stderr, flush=True)
+        if report is not None:
+            report.degrade(f"{code}: {why}")
+    return why
 
 
 def run_bis_sitemap(since: Optional[date] = None,
@@ -668,6 +696,7 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
                 continue
             results[code] = counts
             report.source(code).record_saved_counts(counts)
+            judge_failure_share(f"repec:{code}", counts, cfg, report)
         else:
             results[code] = storage.save_many(
                 rep.discover_bank(
