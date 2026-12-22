@@ -232,6 +232,20 @@ def test_a_real_first_of_the_month_is_never_repaired(r):
     assert p.new_date == r["date"] and p.new_precision == "day"
 
 
+def test_a_url_known_to_carry_a_wrong_day_is_read_by_the_override():
+    """The FOMC statement of 28 June 2007, stored at the day its URL names.
+    A labelled day never moves by default; the scoped --allow-moves moves it."""
+    r = row("us", "A2", "FOMC statement 2007-06-18",
+            f"{FED}/newsevents/press/monetary/20070618a.htm", "2007-06-18",
+            date_precision="day", date_source="bank_site", date_kind="meeting")
+    p = plan_row(r)
+    assert (p.action, p.rule, p.updates) == ("mismatch", "url-date-override", {})
+    p = plan_row(r, refine_only=False)
+    assert (p.action, p.updates) == ("to-day", {"date": "2007-06-28"})
+    p.apply(r)
+    assert plan_row(r).action == "unchanged"
+
+
 def test_a_confirmed_day_already_labelled_only_gains_its_kind():
     r = row("us", "A2", "FOMC statement 2018-08-01",
             f"{FED}/newsevents/pressreleases/monetary20180801a.htm", "2018-08-01",

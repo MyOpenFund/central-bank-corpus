@@ -109,6 +109,27 @@ def test_ecb_date_from_url_unchanged():
     assert date_from_url("x/nothing.en.pdf") is None
 
 
+@pytest.mark.parametrize("path,expected", [
+    # the ten posts of 2020 filed between 2004 and 2012: 20MMDD, not YYYYMM
+    ("/press/blog/date/2020/html/ecb.blog200403~54ecc5988b.en.html", (date(2020, 4, 3), "day")),
+    ("/press/blog/date/2020/html/ecb.blog200612~312fc9d1dc.en.html", (date(2020, 6, 12), "day")),
+    ("/press/blog/date/2020/html/ecb.blog201202~e493105c2e.en.html", (date(2020, 12, 2), "day")),
+    # the folder names the other reading, or 20MMDD is no date: still a month
+    ("/press/x/date/2006/html/ecb.x200612~h.en.html", (date(2006, 12, 1), "month")),
+    ("/press/x/date/2020/html/ecb.x202006~h.en.html", (date(2020, 6, 1), "month")),
+    ("/press/x/date/2020/html/ecb.x201912~h.en.html", (date(2019, 12, 1), "month")),
+    # no folder to check against: unchanged
+    ("/pub/pdf/other/mb200612en.pdf", (date(2006, 12, 1), "month")),
+    # names that were never ambiguous
+    ("/press/blog/date/2021/html/ecb.blog210401~6407b23d87.en.html", (date(2021, 4, 1), "day")),
+    ("/press/blog/date/2024/html/ecb.blog20241119~cccee738e1.en.html", (date(2024, 11, 19), "day")),
+])
+def test_ecb_six_digit_name_is_read_with_its_year_folder(path, expected):
+    from cb_corpus.sources.ecb_pub import date_and_precision_from_url
+    assert date_and_precision_from_url("https://www.ecb.europa.eu" + path) == expected
+    assert date_and_precision_from_url(path) == expected      # as linked on the page
+
+
 # ---- generic sitemap (declarative adapters) ---------------------------
 
 def test_generic_sitemap_lastmod_labelled_as_such():

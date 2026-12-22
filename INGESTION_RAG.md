@@ -126,7 +126,7 @@ exceptions that depend on the row's own date and precision (`POLICY_DATE_KIND_EX
 
 | Bank | Type | `date_kind` | Precision | Date read from |
 |---|---|---|---|---|
-| `us` | A2 statement, A3 minutes, B1 press conference | `meeting` | day | `YYYYMMDD` in the document URL |
+| `us` | A2 statement, A3 minutes, B1 press conference | `meeting` | day | `YYYYMMDD` in the document URL (one statement is served under a wrong day: `URL_DATE_OVERRIDES`) |
 | `us` | F1 projections | `meeting` — **see the warning below** for the `SEPcompilation` files | day | `YYYYMMDD` in the document URL |
 | `us` | E1 Monetary Policy Report | `publication` | day | `YYYYMMDD` in the document URL |
 | `ecb` | A1 decision, A2 statement, B1 press conference | `meeting` | day | `YYMMDD` in the file name |

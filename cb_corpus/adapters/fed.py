@@ -18,6 +18,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
+from ..dates import override_url_date
 from ..models import DocRecord
 from ..taxonomy import DocType
 from .base import BankAdapter, register
@@ -97,6 +98,9 @@ def parse_statement_links(html: str, base_url: str = FED) -> list[tuple[date, st
             href = a["href"]
             url = urljoin(base_url, href if href.endswith(".htm")
                           else href.rstrip("/") + "/default.htm")
+        known = override_url_date(url)       # a URL that names a wrong day
+        if known:
+            d = known.date
         if d and url not in seen:
             seen.add(url)
             out.append((d, url))
