@@ -301,7 +301,12 @@ class Config:
     # about a third of the words). Fewer than
     # `bis_speech_min_words` words under it (smallest of 163 measured in
     # R13: 199) is a content-check failure, never a silent fallback.
+    # The line above that text says who spoke, in what role, where and on
+    # which day: the text under `bis_speech_occasion_selector` goes under the
+    # title. A page without it prints without it (counted by
+    # `bis-speech-text`, never a failure).
     bis_speech_text_selector: str = "article div.text__component"
+    bis_speech_occasion_selector: str = "article span.fs-4"
     bis_speech_min_words: int = 100
     render_blocked_networks: tuple[str, ...] = (
         "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -367,10 +372,11 @@ class Config:
             if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
                 raise ValueError(f"Config.{name} must be in (0, 1], got {t!r}")
 
-        sel = self.bis_speech_text_selector
-        if not isinstance(sel, str) or not sel.strip():
-            raise ValueError(
-                f"Config.bis_speech_text_selector must be a non-empty CSS selector, got {sel!r}")
+        for name in ("bis_speech_text_selector", "bis_speech_occasion_selector"):
+            sel = getattr(self, name)
+            if not isinstance(sel, str) or not sel.strip():
+                raise ValueError(
+                    f"Config.{name} must be a non-empty CSS selector, got {sel!r}")
 
         m = self.min_pdf_bytes
         if isinstance(m, bool) or not isinstance(m, int) or m < 0:

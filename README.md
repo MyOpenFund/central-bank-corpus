@@ -25,14 +25,17 @@ no machine-translated or model-generated text.
   button) or, for the many speeches BIS now publishes without one, the **HTML page** itself
   (`html_path`), printed to PDF from its **speech text only** (`sources/bis_speech_text.py`:
   `Config.bis_speech_text_selector`, `article div.text__component`, footnotes included; the
-  site menu, about a third of the page, is left out), offline by a local Chrome print. A page
-  without that text (fewer than `Config.bis_speech_min_words`, 100) or a failed print is a
+  site menu, about a third of the page, is left out), offline by a local Chrome print. Under the
+  title comes the page's occasion line (`Config.bis_speech_occasion_selector`, `article span.fs-4`:
+  who spoke, in what role, where and on which day); a page without it is printed without it. A page
+  without the speech text (fewer than `Config.bis_speech_min_words`, 100) or a failed print is a
   failed download, never a row holding the menu, and ends the run at rc `3` on the first one
   (a template change); after five nights such a URL is quarantined like any other, so only the
   Sunday sweep shows it again. Speeches stored before this rule are re-printed offline by
   `bis-speech-text --write` (dry run without `--write`: `doc_id words` per row; exit `3` when a
   row has no text, no stored page, a page that no longer matches its `sha256`, or fails to
-  print; a row whose artifact `replace-artifact` replaced is skipped as `skip-replaced`), which appends every re-printed `doc_id`
+  print; a row whose artifact `replace-artifact` replaced is skipped as `skip-replaced`; pages
+  without the occasion line are counted as `no-occasion`, not a failure), which appends every re-printed `doc_id`
   to `data/reports/bis_speech_text.jsonl` for re-embedding (last line per `doc_id` wins);
   `convert-html` and `retry-html` print such rows the same way, never from the live page.
   More than `Config.bis_max_failed_fraction` (20 %) failed downloads, and at least

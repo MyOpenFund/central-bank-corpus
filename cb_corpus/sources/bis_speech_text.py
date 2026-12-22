@@ -5,13 +5,15 @@ no PDF) used to be stored as the whole page and printed to PDF from the live
 URL: the site menu, the authors box and the related links (about a third of
 the words) went into the text the RAG indexes. The speech itself is the
 content of `article div.text__component` (Config.bis_speech_text_selector),
-footnotes included.
+footnotes included. The line above it (who spoke, in what role, for which
+institution, where and on which day: Config.bis_speech_occasion_selector) is
+read by `speech_occasion`.
 
 `speech_text_document` turns the fetched page into a small standalone HTML
-document: the record's title and date, then that content, sanitised to text
-and a few structural tags, with no attribute but `colspan`/`rowspan`, a
-marker meta (MARKER) and a Content-Security-Policy that forbids every
-sub-resource. Only a document carrying the marker may be printed by
+document: the record's title, the occasion line and the record's date, then
+that content, sanitised to text and a few structural tags, with no attribute
+but `colspan`/`rowspan`, a marker meta (MARKER) and a Content-Security-Policy
+that forbids every sub-resource. Only a document carrying the marker may be printed by
 htmlpdf.render_local_html_to_pdf (a local file, no network).
 """
 from __future__ import annotations
@@ -43,6 +45,10 @@ _DROPPED = frozenset({"script", "style", "noscript", "template", "iframe", "fram
                       "source", "svg", "math", "video", "audio", "track", "canvas",
                       "map", "area", "form", "input", "select", "option", "textarea",
                       "link", "meta", "base", "head", "title"})
+
+#: Kept tags that sit inside a word or a sentence; the others (p, br, li, ...)
+#: separate words when the text is put on one line (speech_occasion).
+_KEPT_INLINE = frozenset({"strong", "b", "em", "i", "sup", "sub"})
 
 #: Unwrapped tags that sit inside a word or a sentence (inline phrasing
 #: content): unwrapped as they are. Every other unwrapped tag (div, center,
@@ -104,17 +110,42 @@ def _clean(node: Tag) -> None:
                 child.unwrap()
 
 
+def _soup(page: bytes) -> BeautifulSoup:
+    return BeautifulSoup(page.decode("utf-8", errors="replace"), "lxml")
+
+
+def speech_occasion(page: bytes, *, selector: str, text_selector: str) -> str:
+    """The occasion line of a BIS speech page ("Speech by Ms X, Governor of
+    the Bank of Y, at ..., Oslo, 24 September 2026."): the text, on one line,
+    of the first match of `selector` that holds any, matches inside the speech
+    itself (`text_selector`) left out. "" when the page has none."""
+    soup = _soup(page)
+    body = soup.select(text_selector)
+    for el in soup.select(selector):
+        if any(b is el or any(b is up for up in el.parents) for b in body):
+            continue
+        _clean(el)
+        for tag in el.find_all(True):
+            if tag.name not in _KEPT_INLINE:
+                tag.insert_before(NavigableString(" "))
+                tag.insert_after(NavigableString(" "))
+        line = " ".join(el.get_text().split())
+        if line:
+            return line
+    return ""
+
+
 def speech_text_document(page: bytes, *, title: str, date_text: str,
-                         selector: str, min_words: int, source_url: str = "") -> bytes:
+                         selector: str, min_words: int, occasion: str = "",
+                         source_url: str = "") -> bytes:
     """The clean document of a BIS speech page (UTF-8 bytes): `title` as
-    heading, then `date_text` and a "Source: <source_url>" line when given,
-    then the sanitised matches of `selector` (a match nested inside an
-    earlier one is not repeated).
+    heading, then `occasion` (speech_occasion), `date_text` and a "Source:
+    <source_url>" line when given, then the sanitised matches of `selector`
+    (a match nested inside an earlier one is not repeated).
 
     Raises SpeechTextMissing when nothing matches `selector` or the matches
     hold fewer than `min_words` words."""
-    soup = BeautifulSoup(page.decode("utf-8", errors="replace"), "lxml")
-    found = soup.select(selector)
+    found = _soup(page).select(selector)
     parts = [p for p in found if not any(q is not p and q in p.parents for q in found)]
     if not parts:
         raise SpeechTextMissing(f"nothing matches {selector!r}")
@@ -131,10 +162,12 @@ def speech_text_document(page: bytes, *, title: str, date_text: str,
             "<meta http-equiv=\"Content-Security-Policy\" "
             "content=\"default-src 'none'; style-src 'unsafe-inline'\">"
             f"<title>{html.escape(title)}</title><style>{_CSS}</style>")
-    date_p = f"<p>{html.escape(date_text)}</p>" if date_text else ""
+    top = f"<p>{html.escape(occasion, quote=False)}</p>" if occasion else ""
+    if date_text:
+        top += f"<p>{html.escape(date_text)}</p>"
     if source_url:
-        date_p += f"<p>Source: {html.escape(source_url)}</p>"
+        top += f"<p>Source: {html.escape(source_url)}</p>"
     doc = (f"<!DOCTYPE html>\n<html><head>{head}</head><body>"
-           f"<h1>{html.escape(title, quote=False)}</h1>{date_p}"
+           f"<h1>{html.escape(title, quote=False)}</h1>{top}"
            + "\n".join(fragments) + "</body></html>\n")
     return doc.encode("utf-8")

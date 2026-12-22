@@ -139,6 +139,8 @@ def test_save_keeps_the_page_and_prints_only_the_speech_text(tmp_path, monkeypat
     assert is_speech_text_document(printed)
     assert b"Careers at the BIS" not in printed
     assert b"Michelle W Bowman: Supervisory modernisation" in printed
+    assert (b"<p>Speech by Ms Michelle W Bowman, Vice Chair for Supervision" in printed
+            and b"Bangkok, 14 October 2026.</p>" in printed)      # the day it was given
     assert ("Source: " + SPEECH_URL).encode() in printed
     # the fetched page itself is what html_path holds; sha256 is its digest
     assert st.cfg.resolve_stored_path(rec.html_path).read_bytes() == PAGE

@@ -11,11 +11,16 @@ from cb_corpus.config import Config
 from cb_corpus.sources.bis_speech_text import (MARKER, SpeechTextMissing,
                                                is_bis_speech_page,
                                                is_speech_text_document,
+                                               speech_occasion,
                                                speech_text_document)
 from tests.conftest import FIXTURES
 
 PAGE = (FIXTURES / "bis" / "speech_page_footnotes.html").read_bytes()
 SEL = "article div.text__component"
+OCC = "article span.fs-4"
+OCCASION = ("Speech by Ms Michelle W Bowman, Vice Chair for Supervision of the Board of "
+            "Governors of the Federal Reserve System, at the Bangkok Economic Festival, "
+            "Reinventing Bretton Woods Committee, Bangkok, 14 October 2026.")
 
 
 def _doc(page: bytes = PAGE, min_words: int = 100) -> str:
@@ -113,11 +118,15 @@ def test_is_bis_speech_page(url, expected):
 def test_config_defaults_and_validation():
     cfg = Config()
     assert cfg.bis_speech_text_selector == SEL
+    assert cfg.bis_speech_occasion_selector == OCC
     assert cfg.bis_speech_min_words == 100
     with pytest.raises(ValueError):
         Config(bis_speech_min_words=0)
     with pytest.raises(ValueError):
         Config(bis_speech_text_selector="")
+    for bad in ("", "  ", None):
+        with pytest.raises(ValueError, match="bis_speech_occasion_selector"):
+            Config(bis_speech_occasion_selector=bad)
 
 
 def test_source_line_and_nested_matches_once():
@@ -144,3 +153,63 @@ def test_inline_tags_do_not_split_words():
 def test_unlisted_wrappers_still_separate_words(tag):
     page = _page(f"<{tag}>alpha</{tag}><{tag}>beta</{tag}><p>" + "w " * 120 + "</p>")
     assert "alphabeta" not in _doc(page)
+
+
+# ---- the occasion line (who, in what role, where and on which day) -----
+
+def _occasion(page: bytes) -> str:
+    return speech_occasion(page, selector=OCC, text_selector=SEL)
+
+
+def _with_line(line: str, body: str = "<p>" + "w " * 120 + "</p>") -> bytes:
+    return (f"<html><body><article>{line}<div class='text__component'>{body}</div>"
+            f"</article></body></html>").encode()
+
+
+def test_occasion_line_is_printed_under_the_title():
+    assert _occasion(PAGE) == OCCASION
+    assert OCCASION not in _doc()             # above the text, not in it
+    doc = speech_text_document(PAGE, title="T", occasion=_occasion(PAGE), date_text="2026-10-19",
+                               selector=SEL, min_words=100).decode()
+    assert f"<h1>T</h1><p>{OCCASION}</p><p>" in doc
+    assert doc.count(OCCASION) == 1
+
+
+def test_page_without_the_occasion_line_still_prints():
+    page = _with_line("")
+    assert _occasion(page) == ""
+    doc = speech_text_document(page, title="T", occasion="", date_text="", selector=SEL,
+                               min_words=100).decode()
+    assert "<h1>T</h1><p>w w" in doc          # no empty paragraph
+
+
+@pytest.mark.parametrize("line", [
+    "<span class='fs-4'>Speech by Mr X, Oslo</span>" * 2,                              # repeated
+    "<span class='fs-4'><span class='fs-4'>Speech by Mr X, Oslo</span></span>",         # nested
+    "<span class='fs-4'> </span><span class='fs-4'>Speech by Mr X, Oslo</span>",        # empty first
+])
+def test_occasion_line_once(line):
+    assert _occasion(_with_line(line)) == "Speech by Mr X, Oslo"
+
+
+def test_occasion_is_text_only_on_one_line_and_escaped():
+    page = _with_line("<span class='fs-4'>Speech\u00a0by <a href='file:///x'>Mr X</a>, Bank<em>s</em>"
+                      " &lt;b&gt; &amp; Co<br>at the Forum,\n   Oslo<script>alert(1)</script>"
+                      "<!-- note --><p>1 May 2026</p></span>")
+    occasion = _occasion(page)
+    assert occasion == "Speech by Mr X, Banks <b> & Co at the Forum, Oslo 1 May 2026"
+    doc = speech_text_document(page, title="T", occasion=occasion, date_text="", selector=SEL,
+                               min_words=100).decode()
+    assert ("<p>Speech by Mr X, Banks &lt;b&gt; &amp; Co at the Forum, Oslo 1 May 2026</p>") in doc
+
+
+def test_a_match_inside_the_speech_is_not_the_occasion():
+    page = _with_line("", "<p><span class='fs-4'>A large quote</span> " + "w " * 120 + "</p>")
+    assert _occasion(page) == ""
+
+
+def test_occasion_does_not_count_towards_the_word_floor():
+    page = _with_line(f"<span class='fs-4'>{OCCASION}</span>", "<p>" + "w " * 99 + "</p>")
+    with pytest.raises(SpeechTextMissing, match="99 words"):
+        speech_text_document(page, title="T", occasion=_occasion(page), date_text="",
+                             selector=SEL, min_words=100)

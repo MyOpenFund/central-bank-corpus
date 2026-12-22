@@ -42,7 +42,8 @@ from .htmlpdf import (RenderRefused, render_allowed, render_local_html_to_pdf,
 from .models import PRODUCER_HINT, SOURCE_KEY, URL_KEY, DocRecord, check_contract_row
 from .pdfcheck import check_pdf_bytes, has_pdf_magic
 from .quarantine import Quarantine
-from .sources.bis_speech_text import SpeechTextMissing, is_bis_speech_page, speech_text_document
+from .sources.bis_speech_text import (SpeechTextMissing, is_bis_speech_page, speech_occasion,
+                                      speech_text_document)
 from .taxonomy import DocType
 
 
@@ -165,21 +166,25 @@ def is_bis_speech_row(doc_type, document_url: str) -> bool:
 
 
 def print_bis_speech(page: bytes, pdf_path: Path, cfg: Config, *, title: str,
-                     date_text: str, url: str, label: str = "storage") -> int:
+                     date_text: str, url: str, label: str = "storage") -> tuple[int, str]:
     """Print the speech text of the stored BIS page `page` to `pdf_path`
-    (TASK-74.1): speech_text_document (Config.bis_speech_text_selector /
+    (TASK-74.1): speech_occasion (Config.bis_speech_occasion_selector) and
+    speech_text_document (Config.bis_speech_text_selector /
     bis_speech_min_words), then a local Chrome print through
     render_pdf_checked (temp sibling, PDF check, atomic move). No network.
-    Returns the word count of the extract. SpeechTextMissing propagates
+    Returns the word count of the extract and the occasion line ("" when the
+    page has none, which is not a failure). SpeechTextMissing propagates
     before Chrome runs; a failed print raises (RuntimeError, RenderRefused)
     and leaves `pdf_path` as it was. The one print path of Storage.save,
     convert-html, retry-html and bis-speech-text."""
-    doc = speech_text_document(page, title=title, date_text=date_text,
+    occasion = speech_occasion(page, selector=cfg.bis_speech_occasion_selector,
+                               text_selector=cfg.bis_speech_text_selector)
+    doc = speech_text_document(page, title=title, occasion=occasion, date_text=date_text,
                                selector=cfg.bis_speech_text_selector,
                                min_words=cfg.bis_speech_min_words, source_url=url)
     render_pdf_checked(pdf_path, cfg, lambda tmp: render_local_html_to_pdf(doc, tmp),
                        url=url, label=label, kept="previous PDF, if any, left in place")
-    return speech_words(doc)
+    return speech_words(doc), occasion
 
 
 def speech_words(doc: bytes) -> int:

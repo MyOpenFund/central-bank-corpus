@@ -85,7 +85,7 @@ def test_dry_run_writes_nothing(tmp_path, printer, capsys):
     before = {p.name: p.read_bytes() for p in d.iterdir()}
     counts = mig.migrate_speech_text(cfg, write=False)
     assert counts == {"converted": 0, "would-convert": 1, "no-text": 1, "missing": 1, "error": 0,
-                      "skip-replaced": 0}
+                      "skip-replaced": 0, "no-occasion": 0}
     assert {p.name: p.read_bytes() for p in d.iterdir()} == before
     assert printer == []
     out = capsys.readouterr()
@@ -253,3 +253,30 @@ def test_a_page_that_no_longer_matches_its_digest_is_an_error(tmp_path, printer)
     (d / "aaaa000000000001.html").write_bytes(PAGE[:-200])      # truncated on disk
     counts = mig.migrate_speech_text(cfg, write=True)
     assert counts["error"] == 1 and mig.exit_code(counts) == 3 and printer == []
+
+
+def test_pages_without_the_occasion_line_are_converted_and_counted(tmp_path, printer, capsys):
+    bare = PAGE.replace(b'class="fs-4"', b'class="fs-5"')       # the template changed
+    assert bare != PAGE
+    cfg, d = _setup(tmp_path, [_row("aaaa000000000001", S + "20261019-good"),
+                               _row("aaaa000000000002", S + "20261019-bare"),
+                               _row("aaaa000000000003", S + "20261019-notext")],
+                    {"aaaa000000000001": PAGE, "aaaa000000000002": bare,
+                     "aaaa000000000003": b"<html><nav>menu</nav></html>"})
+    dry = mig.migrate_speech_text(cfg, write=False)
+    assert dry["would-convert"] == 2 and dry["no-text"] == 1 and dry["no-occasion"] == 1
+    assert "no-occasion aaaa000000000002" in capsys.readouterr().err
+    counts = mig.migrate_speech_text(cfg, write=True)
+    assert counts["converted"] == 2 and counts["no-text"] == 1 and counts["no-occasion"] == 1
+    assert "no-occasion aaaa000000000002" in capsys.readouterr().err
+    assert b"Bangkok, 14 October 2026.</p>" in printer[0]
+    assert b"Bangkok, 14 October 2026" not in printer[1] and b"Silicon Valley Bank" in printer[1]
+
+
+def test_no_occasion_is_in_the_summary_and_not_a_failure(tmp_path, printer, monkeypatch, capsys):
+    cfg, _ = _setup(tmp_path, [_row("aaaa000000000001", S + "20261019-bare")],
+                    {"aaaa000000000001": PAGE.replace(b'class="fs-4"', b'class="fs-5"')})
+    monkeypatch.setattr(mig, "Config", lambda: cfg)
+    for argv in (["bis-speech-text"], ["bis-speech-text", "--write"]):
+        assert main(argv) == 0
+        assert "'no-occasion': 1" in capsys.readouterr().out

@@ -16,6 +16,11 @@ it; also a stored page that no longer matches the row's `sha256`),
 `skip-replaced` (`replace-artifact` put a real document there: left alone,
 not a failure).
 
+A converted (or would-be) row whose page has no occasion line under
+Config.bis_speech_occasion_selector is printed without it, named on stderr
+and also counted as `no-occasion`: not a failure, but many of them mean that
+the BIS template changed.
+
 The report line and any row update are written as each row is done, so a
 run stopped half way still lists every PDF it replaced.
 
@@ -36,19 +41,29 @@ from typing import Optional
 from .config import Config
 from .htmlpdf import find_chrome
 from .models import URL_KEY
-from .sources.bis_speech_text import MARKER, SpeechTextMissing, speech_text_document
+from .sources.bis_speech_text import (MARKER, SpeechTextMissing, speech_occasion,
+                                      speech_text_document)
 from .storage import (is_bis_speech_row, iter_manifest_rows, merge_rows_locked,
                       print_bis_speech, speech_words)
 
 REPORT_NAME = "bis_speech_text.jsonl"
 STATUSES = ("converted", "would-convert", "no-text", "missing", "error", "skip-replaced")
+#: Counted on top of the row's own status (converted / would-convert).
+NO_OCCASION = "no-occasion"
+
+
+def _count_no_occasion(counts: dict[str, int], doc_id: Optional[str], cfg: Config) -> None:
+    counts[NO_OCCASION] += 1
+    print(f"[bis-speech-text] {NO_OCCASION} {doc_id}: nothing under "
+          f"{cfg.bis_speech_occasion_selector!r}, printed without the line",
+          file=sys.stderr, flush=True)
 
 
 def migrate_speech_text(cfg: Optional[Config] = None, *, write: bool = False) -> dict[str, int]:
     cfg = cfg or Config()
     if write and find_chrome() is None:
         raise RuntimeError("no Chrome / Chromium binary found")
-    counts = {s: 0 for s in STATUSES}
+    counts = {s: 0 for s in (*STATUSES, NO_OCCASION)}
     report = cfg.reports_dir / REPORT_NAME
     for row in list(iter_manifest_rows(cfg)):
         url = row.get(URL_KEY) or ""
@@ -81,7 +96,10 @@ def migrate_speech_text(cfg: Optional[Config] = None, *, write: bool = False) ->
         title, date_text = row.get("title") or "", row.get("date") or ""
         if not write:
             try:
-                doc = speech_text_document(page, title=title, date_text=date_text,
+                occasion = speech_occasion(page, selector=cfg.bis_speech_occasion_selector,
+                                           text_selector=cfg.bis_speech_text_selector)
+                doc = speech_text_document(page, title=title, occasion=occasion,
+                                           date_text=date_text,
                                            selector=cfg.bis_speech_text_selector,
                                            min_words=cfg.bis_speech_min_words,
                                            source_url=url)
@@ -91,13 +109,16 @@ def migrate_speech_text(cfg: Optional[Config] = None, *, write: bool = False) ->
                 continue
             counts["would-convert"] += 1
             print(f"{doc_id} {speech_words(doc)}", flush=True)
+            if not occasion:
+                _count_no_occasion(counts, doc_id, cfg)
             continue
         local = cfg.resolve_stored_path(row.get("local_path"))
         pdf_path = (local if local is not None and local.suffix == ".pdf"
                     else page_path.with_suffix(".pdf"))
         try:
-            words = print_bis_speech(page, pdf_path, cfg, title=title, date_text=date_text,
-                                     url=url, label="bis-speech-text")
+            words, occasion = print_bis_speech(page, pdf_path, cfg, title=title,
+                                               date_text=date_text, url=url,
+                                               label="bis-speech-text")
         except SpeechTextMissing as exc:
             counts["no-text"] += 1
             print(f"[bis-speech-text] no-text {doc_id}: {exc}", file=sys.stderr, flush=True)
@@ -121,6 +142,8 @@ def migrate_speech_text(cfg: Optional[Config] = None, *, write: bool = False) ->
                 "doc_id": doc_id, "pdf_sha256": pdf_sha, "extract": MARKER,
                 "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
             }) + "\n")
+        if not occasion:
+            _count_no_occasion(counts, doc_id, cfg)
         new_local = cfg.stored_path(pdf_path)
         if row.get("mime_type") != "application/pdf" or row.get("local_path") != new_local:
             def merge(r, _p=new_local):
