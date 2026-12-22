@@ -43,7 +43,7 @@ def test_menu_dropped_speech_and_footnotes_kept():
     # footnote text (inside the accordion) is kept
     assert "The views expressed here are my own" in doc
     assert "<h1>Michelle W Bowman: Supervisory modernisation</h1>" in doc
-    assert "<p>Published by BIS: 2026-10-19</p>" in doc
+    assert "<p>Publication date given by BIS: 2026-10-19</p>" in doc
     assert doc.count("2026-10-19") == 1       # never as a bare date
 
 

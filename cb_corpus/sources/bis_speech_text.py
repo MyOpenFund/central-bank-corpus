@@ -10,8 +10,8 @@ institution, where and on which day: Config.bis_speech_occasion_selector) is
 read by `speech_occasion`.
 
 `speech_text_document` turns the fetched page into a small standalone HTML
-document: the record's title, the occasion line, the record's date (BIS's
-publication date, labelled so), then that content, sanitised to text and a
+document: the record's title, the occasion line, the record's date (labelled
+as the one BIS gives), then that content, sanitised to text and a
 few structural tags, with no attribute but `colspan`/`rowspan`, a marker meta
 (MARKER) and a Content-Security-Policy that forbids every sub-resource. Only a
 document carrying the marker may be printed by
@@ -140,10 +140,10 @@ def speech_text_document(page: bytes, *, title: str, date_text: str,
                          selector: str, min_words: int, occasion: str = "",
                          source_url: str = "") -> bytes:
     """The clean document of a BIS speech page (UTF-8 bytes): `title` as
-    heading, then, when given, `occasion` (speech_occasion), "Published by
-    BIS: <date_text>" (the row's date) and "Source: <source_url>", then the
-    sanitised matches of `selector` (a match nested inside an earlier one is
-    not repeated).
+    heading, then, when given, `occasion` (speech_occasion), "Publication
+    date given by BIS: <date_text>" (the row's date) and "Source:
+    <source_url>", then the sanitised matches of `selector` (a match nested
+    inside an earlier one is not repeated).
 
     Raises SpeechTextMissing when nothing matches `selector` or the matches
     hold fewer than `min_words` words."""
@@ -166,9 +166,11 @@ def speech_text_document(page: bytes, *, title: str, date_text: str,
             f"<title>{html.escape(title)}</title><style>{_CSS}</style>")
     top = f"<p>{html.escape(occasion, quote=False)}</p>" if occasion else ""
     if date_text:
-        # BIS's publication date (the row's), 0 to 19 days after the speech on
-        # the pages checked: labelled, so it is not read as the day it was given.
-        top += f"<p>Published by BIS: {html.escape(date_text)}</p>"
+        # The row's date: the one the page declares (citation_publication_date),
+        # else the day in its URL. It is not the day of the speech, and not
+        # always right (two stored rows: months before the day in their URL),
+        # hence "given by BIS".
+        top += f"<p>Publication date given by BIS: {html.escape(date_text)}</p>"
     if source_url:
         top += f"<p>Source: {html.escape(source_url)}</p>"
     doc = (f"<!DOCTYPE html>\n<html><head>{head}</head><body>"
