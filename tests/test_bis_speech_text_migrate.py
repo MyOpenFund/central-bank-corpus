@@ -3,6 +3,7 @@ their speech text, offline; and convert-html / retry-html never print such
 a row from the live page."""
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -35,6 +36,9 @@ def _row(doc_id, url, *, mime="application/pdf", html_name=None):
 
 def _setup(tmp_path, rows, pages):
     cfg = Config(data_dir=tmp_path)
+    for r in rows:                      # a stored page's row carries its digest
+        if r["doc_id"] in pages:
+            r["sha256"] = hashlib.sha256(pages[r["doc_id"]]).hexdigest()
     (tmp_path / "manifest").mkdir(parents=True, exist_ok=True)
     (tmp_path / "manifest" / "us.jsonl").write_text(
         "".join(json.dumps(r) + "\n" for r in rows))
@@ -80,7 +84,8 @@ def test_dry_run_writes_nothing(tmp_path, printer, capsys):
     cfg, d = _three(tmp_path)
     before = {p.name: p.read_bytes() for p in d.iterdir()}
     counts = mig.migrate_speech_text(cfg, write=False)
-    assert counts == {"converted": 0, "would-convert": 1, "no-text": 1, "missing": 1, "error": 0}
+    assert counts == {"converted": 0, "would-convert": 1, "no-text": 1, "missing": 1, "error": 0,
+                      "skip-replaced": 0}
     assert {p.name: p.read_bytes() for p in d.iterdir()} == before
     assert printer == []
     out = capsys.readouterr()
@@ -204,3 +209,36 @@ def test_row_predicate_takes_a_doctype_or_its_manifest_code():
     u = S + "20261019-good"
     assert is_bis_speech_row("C1", u) and is_bis_speech_row(DocType.C1, u)
     assert not is_bis_speech_row("A3", u) and not is_bis_speech_row(DocType.C1, u + ".pdf")
+
+
+def test_a_replaced_artifact_is_left_alone(tmp_path, printer):
+    """replace-artifact puts a real PDF at local_path and its digest in sha256,
+    keeping html_path: that row is not a printed page any more."""
+    rows = [_row("aaaa000000000001", S + "20261019-good")]
+    cfg, d = _setup(tmp_path, rows, {"aaaa000000000001": PAGE})
+    text = (tmp_path / "manifest" / "us.jsonl").read_text()
+    (tmp_path / "manifest" / "us.jsonl").write_text(
+        text.replace(hashlib.sha256(PAGE).hexdigest(), "f" * 64))
+    counts = mig.migrate_speech_text(cfg, write=True)
+    assert counts["skip-replaced"] == 1 and counts["converted"] == 0
+    assert mig.exit_code(counts) == 0 and printer == []
+    assert (d / "aaaa000000000001.pdf").read_bytes() == MENU_PDF
+
+
+def test_report_line_is_written_as_each_row_is_done(tmp_path, printer, monkeypatch):
+    rows = [_row("aaaa000000000001", S + "20261019-good"),
+            _row("aaaa000000000002", S + "20261019-good2")]
+    cfg, d = _setup(tmp_path, rows, {"aaaa000000000001": PAGE, "aaaa000000000002": PAGE})
+    real = mig.print_bis_speech
+    calls = []
+
+    def second_kills(*a, **k):
+        calls.append(1)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return real(*a, **k)
+    monkeypatch.setattr(mig, "print_bis_speech", second_kills)
+    with pytest.raises(KeyboardInterrupt):
+        mig.migrate_speech_text(cfg, write=True)
+    (line,) = (cfg.reports_dir / mig.REPORT_NAME).read_text().splitlines()
+    assert json.loads(line)["doc_id"] == "aaaa000000000001"

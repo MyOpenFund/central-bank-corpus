@@ -44,6 +44,11 @@ _DROPPED = frozenset({"script", "style", "noscript", "template", "iframe", "fram
                       "map", "area", "form", "input", "select", "option", "textarea",
                       "link", "meta", "base", "head", "title"})
 
+#: Unwrapped tags that separate words (block-level in HTML).
+_BLOCKS = frozenset({"div", "section", "article", "aside", "header", "footer", "nav",
+                     "main", "figure", "figcaption", "dl", "dt", "dd", "pre", "address",
+                     "details", "summary", "fieldset", "legend", "hr", "h1", "button"})
+
 _CSS = ("body{font-family:Georgia,serif;font-size:11pt;line-height:1.45;margin:2cm}"
         "h1{font-size:16pt}h1+p{color:#444}table{border-collapse:collapse}"
         "td,th{border:1px solid #999;padding:2px 4px}")
@@ -89,9 +94,11 @@ def _clean(node: Tag) -> None:
                                if k.lower() in _KEPT_ATTRS and re.fullmatch(r"\d{1,3}", str(v))}
             else:
                 # A block-level wrapper must still separate words: unwrap
-                # with a space on each side.
-                child.insert_before(NavigableString(" "))
-                child.insert_after(NavigableString(" "))
+                # it with a space on each side. An inline one (a, span, ...)
+                # is unwrapped as is, so "word<span>s</span>," stays "words,".
+                if name in _BLOCKS:
+                    child.insert_before(NavigableString(" "))
+                    child.insert_after(NavigableString(" "))
                 child.unwrap()
 
 

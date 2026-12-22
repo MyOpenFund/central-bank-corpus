@@ -77,8 +77,20 @@ def test_local_render_without_output_is_a_runtime_error(tmp_path, monkeypatch):
 @pytest.mark.skipif(htmlpdf.find_chrome() is None, reason="no Chrome")
 def test_real_chrome_prints_the_clean_document(tmp_path):
     out = tmp_path / "o.pdf"
-    render_local_html_to_pdf(DOC, out, timeout=120)
+    doc = speech_text_document(PAGE, title="Speaker: Title", date_text="2026-10-19",
+                               selector="article div.text__component", min_words=100,
+                               source_url=SPEECH_URL)
+    render_local_html_to_pdf(doc, out, timeout=120)
     assert out.read_bytes().startswith(b"%PDF")
+    import shutil
+    if shutil.which("pdftotext") is None:
+        pytest.skip("no pdftotext to read the PDF back")
+    text = subprocess.run(["pdftotext", "-q", str(out), "-"], capture_output=True,
+                          text=True, check=True).stdout
+    assert "Speaker: Title" in text and "Silicon Valley Bank" in text
+    assert "The views expressed here are my own" in text      # footnotes printed
+    assert "Careers at the BIS" not in text                   # no menu
+    assert "file:" not in text                                # no header/footer URL
 
 
 def _files(root):

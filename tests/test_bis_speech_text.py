@@ -132,3 +132,9 @@ def test_source_line_and_nested_matches_once():
 def test_unwrapped_blocks_do_not_glue_words():
     page = _page("<div>alpha</div><div>beta</div><p>" + "w " * 120 + "</p>")
     assert "alphabeta" not in _doc(page)
+
+
+def test_inline_tags_do_not_split_words():
+    page = _page("<p>" + "w " * 110 + "central bank<span>s</span>, <a href='#f'>see</a>.</p>")
+    doc = _doc(page)
+    assert "central banks," in doc and "see." in doc
