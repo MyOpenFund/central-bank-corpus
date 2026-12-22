@@ -31,7 +31,8 @@ no machine-translated or model-generated text.
   (a template change); after five nights such a URL is quarantined like any other, so only the
   Sunday sweep shows it again. Speeches stored before this rule are re-printed offline by
   `bis-speech-text --write` (dry run without `--write`: `doc_id words` per row; exit `3` when a
-  row has no text, no stored page, or fails to print), which appends every re-printed `doc_id`
+  row has no text, no stored page, a page that no longer matches its `sha256`, or fails to
+  print; a row whose artifact `replace-artifact` replaced is skipped as `skip-replaced`), which appends every re-printed `doc_id`
   to `data/reports/bis_speech_text.jsonl` for re-embedding (last line per `doc_id` wins);
   `convert-html` and `retry-html` print such rows the same way, never from the live page.
   More than `Config.bis_max_failed_fraction` (20 %) failed downloads, and at least

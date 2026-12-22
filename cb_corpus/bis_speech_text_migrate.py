@@ -12,8 +12,9 @@ Rows: C1, a www.bis.org/speeches/ page (storage.is_bis_speech_row), with an
 text under Config.bis_speech_text_selector: row and files untouched),
 `missing` (stored page not on disk), `error` (the page could not be read or
 the print failed: the old PDF and the row are untouched, a re-run retries
-it), `skip-replaced` (the row's `sha256` is no longer the stored page's: its
-artifact was replaced, e.g. by `replace-artifact`, and is left alone).
+it; also a stored page that no longer matches the row's `sha256`),
+`skip-replaced` (`replace-artifact` put a real document there: left alone,
+not a failure).
 
 The report line and any row update are written as each row is done, so a
 run stopped half way still lists every PDF it replaced.
@@ -68,9 +69,14 @@ def migrate_speech_text(cfg: Optional[Config] = None, *, write: bool = False) ->
                   file=sys.stderr, flush=True)
             continue
         if row.get("sha256") and hashlib.sha256(page).hexdigest() != row["sha256"]:
-            counts["skip-replaced"] += 1
-            print(f"[bis-speech-text] skip-replaced {doc_id}: sha256 is not the stored page's",
-                  file=sys.stderr, flush=True)
+            if row.get("artifact_replaced"):
+                counts["skip-replaced"] += 1
+                print(f"[bis-speech-text] skip-replaced {doc_id}: artifact replaced",
+                      file=sys.stderr, flush=True)
+            else:
+                counts["error"] += 1
+                print(f"[bis-speech-text] error {doc_id}: stored page does not match "
+                      f"sha256 (damaged or rewritten?)", file=sys.stderr, flush=True)
             continue
         title, date_text = row.get("title") or "", row.get("date") or ""
         if not write:
@@ -92,7 +98,6 @@ def migrate_speech_text(cfg: Optional[Config] = None, *, write: bool = False) ->
         try:
             words = print_bis_speech(page, pdf_path, cfg, title=title, date_text=date_text,
                                      url=url, label="bis-speech-text")
-            pdf_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         except SpeechTextMissing as exc:
             counts["no-text"] += 1
             print(f"[bis-speech-text] no-text {doc_id}: {exc}", file=sys.stderr, flush=True)
@@ -104,18 +109,24 @@ def migrate_speech_text(cfg: Optional[Config] = None, *, write: bool = False) ->
             continue
         counts["converted"] += 1
         print(f"{doc_id} {words}", flush=True)
-        new_local = cfg.stored_path(pdf_path)
-        if row.get("mime_type") != "application/pdf" or row.get("local_path") != new_local:
-            def merge(r, _p=new_local):
-                r["mime_type"], r["local_path"] = "application/pdf", _p
-                return True
-            merge_rows_locked(cfg, {row.get("source_code") or row.get("bank_code"): {doc_id: merge}})
+        # The PDF is replaced: list it FIRST, so nothing after this point can
+        # leave a replaced PDF out of the re-embedding list.
+        try:
+            pdf_sha: Optional[str] = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+        except OSError:
+            pdf_sha = None
         report.parent.mkdir(parents=True, exist_ok=True)
         with report.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({
                 "doc_id": doc_id, "pdf_sha256": pdf_sha, "extract": MARKER,
                 "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
             }) + "\n")
+        new_local = cfg.stored_path(pdf_path)
+        if row.get("mime_type") != "application/pdf" or row.get("local_path") != new_local:
+            def merge(r, _p=new_local):
+                r["mime_type"], r["local_path"] = "application/pdf", _p
+                return True
+            merge_rows_locked(cfg, {row.get("source_code") or row.get("bank_code"): {doc_id: merge}})
     return counts
 
 

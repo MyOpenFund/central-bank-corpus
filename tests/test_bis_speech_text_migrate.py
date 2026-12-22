@@ -217,8 +217,11 @@ def test_a_replaced_artifact_is_left_alone(tmp_path, printer):
     rows = [_row("aaaa000000000001", S + "20261019-good")]
     cfg, d = _setup(tmp_path, rows, {"aaaa000000000001": PAGE})
     text = (tmp_path / "manifest" / "us.jsonl").read_text()
-    (tmp_path / "manifest" / "us.jsonl").write_text(
-        text.replace(hashlib.sha256(PAGE).hexdigest(), "f" * 64))
+    row = json.loads(text)
+    row["sha256"] = "f" * 64
+    row["artifact_replaced"] = [{"at": "2026-12-01T00:00:00+00:00", "from_url": "u"}]
+    (tmp_path / "manifest" / "us.jsonl").write_text(json.dumps(row) + "\n")
+    assert mig.migrate_speech_text(cfg, write=False)["skip-replaced"] == 1
     counts = mig.migrate_speech_text(cfg, write=True)
     assert counts["skip-replaced"] == 1 and counts["converted"] == 0
     assert mig.exit_code(counts) == 0 and printer == []
@@ -242,3 +245,11 @@ def test_report_line_is_written_as_each_row_is_done(tmp_path, printer, monkeypat
         mig.migrate_speech_text(cfg, write=True)
     (line,) = (cfg.reports_dir / mig.REPORT_NAME).read_text().splitlines()
     assert json.loads(line)["doc_id"] == "aaaa000000000001"
+
+
+def test_a_page_that_no_longer_matches_its_digest_is_an_error(tmp_path, printer):
+    cfg, d = _setup(tmp_path, [_row("aaaa000000000001", S + "20261019-good")],
+                    {"aaaa000000000001": PAGE})
+    (d / "aaaa000000000001.html").write_bytes(PAGE[:-200])      # truncated on disk
+    counts = mig.migrate_speech_text(cfg, write=True)
+    assert counts["error"] == 1 and mig.exit_code(counts) == 3 and printer == []

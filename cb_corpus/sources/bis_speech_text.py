@@ -44,10 +44,12 @@ _DROPPED = frozenset({"script", "style", "noscript", "template", "iframe", "fram
                       "map", "area", "form", "input", "select", "option", "textarea",
                       "link", "meta", "base", "head", "title"})
 
-#: Unwrapped tags that separate words (block-level in HTML).
-_BLOCKS = frozenset({"div", "section", "article", "aside", "header", "footer", "nav",
-                     "main", "figure", "figcaption", "dl", "dt", "dd", "pre", "address",
-                     "details", "summary", "fieldset", "legend", "hr", "h1", "button"})
+#: Unwrapped tags that sit inside a word or a sentence (inline phrasing
+#: content): unwrapped as they are. Every other unwrapped tag (div, center,
+#: custom elements, ...) gets a space on each side so words never glue.
+_INLINE = frozenset({"a", "span", "abbr", "acronym", "cite", "code", "u", "small", "font",
+                     "mark", "q", "s", "strike", "time", "var", "kbd", "samp", "dfn",
+                     "bdi", "bdo", "data", "ins", "del", "wbr", "tt", "big"})
 
 _CSS = ("body{font-family:Georgia,serif;font-size:11pt;line-height:1.45;margin:2cm}"
         "h1{font-size:16pt}h1+p{color:#444}table{border-collapse:collapse}"
@@ -96,7 +98,7 @@ def _clean(node: Tag) -> None:
                 # A block-level wrapper must still separate words: unwrap
                 # it with a space on each side. An inline one (a, span, ...)
                 # is unwrapped as is, so "word<span>s</span>," stays "words,".
-                if name in _BLOCKS:
+                if name not in _INLINE:
                     child.insert_before(NavigableString(" "))
                     child.insert_after(NavigableString(" "))
                 child.unwrap()

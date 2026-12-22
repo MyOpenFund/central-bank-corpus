@@ -138,3 +138,9 @@ def test_inline_tags_do_not_split_words():
     page = _page("<p>" + "w " * 110 + "central bank<span>s</span>, <a href='#f'>see</a>.</p>")
     doc = _doc(page)
     assert "central banks," in doc and "see." in doc
+
+
+@pytest.mark.parametrize("tag", ["center", "hgroup", "my-widget", "label", "div"])
+def test_unlisted_wrappers_still_separate_words(tag):
+    page = _page(f"<{tag}>alpha</{tag}><{tag}>beta</{tag}><p>" + "w " * 120 + "</p>")
+    assert "alphabeta" not in _doc(page)
