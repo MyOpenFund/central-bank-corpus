@@ -1509,6 +1509,9 @@ class Storage:
         rejected_before = self.content_rejected
         try:
             for rec in recs:
+                # Asked BEFORE the save, which may add tonight's failure: only
+                # a URL already in the quarantine is a "quarantined retry".
+                held = bool(rec.document_url) and self.quarantine.is_held(rec.document_url)
                 try:
                     status = self.save(rec, dry_run=dry_run).split(":")[0]
                 # Including _append's contract refusal (ContractRowError, a
@@ -1525,6 +1528,10 @@ class Storage:
                         except Exception:
                             pass  # auditing must never break the crawl
                 counts[status] = counts.get(status, 0) + 1
+                if status == "error" and held:
+                    # A SUB-count of "error" (like "bad-content"): the Sunday
+                    # sweep's retry of an already-quarantined URL failed again.
+                    counts["error-quarantined"] = counts.get("error-quarantined", 0) + 1
                 total += 1
                 if progress_every and total % progress_every == 0:
                     prefix = f"[{label}] " if label else ""

@@ -110,9 +110,15 @@ def parse_wp_table(html: str, base_url: str
 def discover_boj_wp(fetcher: Fetcher, since: Optional[date] = None,
                     years: Optional[set] = None) -> Iterator[DocRecord]:
     """Yield BoJ Working Papers (D1). Walks year pages newest-first; a year whose
-    page is missing/empty is skipped. `years` restricts to those calendar years."""
-    start = since.year if since else 1995
-    for y in range(date.today().year, start - 1, -1):
+    page is missing/empty is skipped. `years` restricts to those calendar years.
+    With `since`, the walk goes back to last year at least (see below);
+    papers older than `since` are still filtered out."""
+    this_year = date.today().year
+    # With `since` this year, last year's page is asked too: early in the
+    # year this year's page does not exist yet (404), and a walk of that one
+    # page alone would read as a blocked bank (TASK-72, option B).
+    start = min(since.year, this_year - 1) if since else 1995
+    for y in range(this_year, start - 1, -1):
         if years is not None and y not in years:
             continue
         url = _WPS.format(year=y)

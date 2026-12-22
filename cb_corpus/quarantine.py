@@ -241,6 +241,17 @@ class Quarantine:
         self._skipped += 1
         return True
 
+    def is_held(self, url: str) -> bool:
+        """Whether `url` is in the quarantine (seeded, or failing on at least
+        the threshold's distinct nights), whatever QUARANTINE_RETRY says and
+        without counting a skip: a read-only question. save_many uses it to
+        tell a Sunday retry of an already-quarantined URL from a new failure
+        (TASK-72: those retries stay out of the failure-share rule)."""
+        state = self._state.get(url)
+        if not state:
+            return False
+        return bool(state.get("seeded")) or len(state["nights"]) >= _threshold()
+
     def record_failure(self, url: str, night: str) -> None:
         """Record one failed download attempt for `url` on `night`
         ("YYYY-MM-DD"). A `night` equal to the LAST recorded night for this

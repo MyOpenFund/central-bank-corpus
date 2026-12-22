@@ -85,8 +85,15 @@ def _discover_and_save_bank(code: str, fetcher: Fetcher, storage: Storage,
     if report is not None:
         s = report.source(code)
         s.record_saved_counts(counts)
-        for e in adapter.errors:
-            s.record_fetch_error(f"{e.get('context', '?')}: {e.get('error', str(e))}" if isinstance(e, dict) else str(e))
+        # A blocked walk first, so it is never pushed out of the 5 samples.
+        # It is a plain fetch error here; run() turns the LAST round's
+        # blocked walks into a truncation (a later round may recover).
+        for e in sorted(adapter.errors,
+                        key=lambda e: not (isinstance(e, dict) and e.get("blocked"))):
+            if isinstance(e, dict):
+                s.record_fetch_error(f"{e.get('context', '?')}: {e.get('error', str(e))}")
+            else:
+                s.record_fetch_error(str(e))
     return counts, adapter.errors
 
 
@@ -122,9 +129,11 @@ def run(bank_codes: Optional[Iterable[str]] = None,
 
     round_no = 0
     last_disc_errors: list[dict] = []
+    round_counts: dict[str, dict[str, int]] = {}
     for round_no in range(1, rounds + 1):
         round_saved = round_errors = round_crashes = 0
         last_disc_errors = []
+        round_counts = {}
         for code in codes:
             if report is not None:
                 try:
@@ -144,7 +153,7 @@ def run(bank_codes: Optional[Iterable[str]] = None,
                 counts, errs = _discover_and_save_bank(
                     code, fetcher, storage, scope, since, dry_run,
                     native_only, report)
-            results[code] = counts
+            results[code] = round_counts[code] = counts
             round_saved += counts.get("saved", 0)
             round_errors += counts.get("error", 0)
             last_disc_errors.extend(errs)
@@ -160,6 +169,16 @@ def run(bank_codes: Optional[Iterable[str]] = None,
                 and not last_disc_errors):
             break
 
+    if report is not None:
+        # TASK-72, judged on the LAST round (a failure a later round
+        # recovered must not degrade the run): a walk whose every listing
+        # request failed is a truncation (rc 3 whatever other banks found),
+        # and a bank's failed-download share above the threshold degrades.
+        for e in last_disc_errors:
+            if isinstance(e, dict) and e.get("blocked") and e.get("bank"):
+                report.source(e["bank"]).truncated = True
+        for code, counts in round_counts.items():
+            judge_failure_share(code, counts, cfg, report)
     if last_disc_errors or (not dry_run and round_errors):
         print(f"!! INCOMPLETE after {round_no} round(s): "
               f"{len(last_disc_errors)} discovery failure(s) remain — see "
@@ -223,7 +242,9 @@ def _held_speech_hook(storage: Storage, cfg: Config, fetcher, min_date: Optional
 
 
 def mass_failure(counts: dict[str, int], cfg: Config,
-                 detail_failures: int = 0, examined: int = 0) -> Optional[str]:
+                 detail_failures: int = 0, examined: int = 0, *,
+                 frac: Optional[float] = None,
+                 floor: Optional[int] = None) -> Optional[str]:
     """Why a `bis-sitemap` walk + save batch must not read as a clean run,
     or None.
 
@@ -235,10 +256,20 @@ def mass_failure(counts: dict[str, int], cfg: Config,
       downloads tried (saved + error) -- never diluted by the pages the walk
       re-reads every night without saving them (~91 BIS-own speeches);
     - pages: speech pages that could not be fetched or decided over pages
-      examined."""
-    downloads, saved = counts.get("error", 0), counts.get("saved", 0)
+      examined.
+
+    Failed retries of already-quarantined URLs are not counted.
+    `frac` / `floor` default to the BIS settings (bis_max_failed_fraction,
+    bis_min_failed); judge_failure_share passes the per-source ones."""
+    # Failed retries of URLs already in the quarantine (the Sunday sweep's
+    # QUARANTINE_RETRY=1, save_many's "error-quarantined" sub-count) are
+    # known-dead, not tonight's failures: out of the share, numerator and
+    # denominator (Marc, 2026-12-22).
+    downloads = max(0, counts.get("error", 0) - counts.get("error-quarantined", 0))
+    saved = counts.get("saved", 0)
     examined = max(examined, detail_failures)
-    frac, floor = cfg.bis_max_failed_fraction, cfg.bis_min_failed
+    frac = cfg.bis_max_failed_fraction if frac is None else frac
+    floor = cfg.bis_min_failed if floor is None else floor
     why = []
     if downloads >= floor and downloads > frac * (downloads + saved):
         why.append(f"{downloads} of {downloads + saved} downloads failed")
@@ -248,6 +279,23 @@ def mass_failure(counts: dict[str, int], cfg: Config,
         return None
     return (f"{'; '.join(why)} (> {frac:.0%}; see download_errors.jsonl and "
             f"the run's error samples)")
+
+
+def judge_failure_share(code: str, counts: dict[str, int], cfg: Config,
+                        report: Optional[RunReport]) -> Optional[str]:
+    """The BIS failure-share rule for any source (TASK-72): when `code`'s
+    failed downloads number at least Config.source_min_failed and exceed
+    Config.source_max_failed_fraction of its downloads tried, the run is
+    degraded (rc 3) even if documents were new. Failed retries of URLs
+    already quarantined ("error-quarantined") are not counted. Returns the
+    reason, or None."""
+    why = mass_failure(counts, cfg, frac=cfg.source_max_failed_fraction,
+                       floor=cfg.source_min_failed)
+    if why:
+        print(f"{code}: {why}", file=sys.stderr, flush=True)
+        if report is not None:
+            report.degrade(f"{code}: {why}")
+    return why
 
 
 def run_bis_sitemap(since: Optional[date] = None,
@@ -677,6 +725,7 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
                 continue
             results[code] = counts
             report.source(code).record_saved_counts(counts)
+            judge_failure_share(f"repec:{code}", counts, cfg, report)
         else:
             results[code] = storage.save_many(
                 rep.discover_bank(

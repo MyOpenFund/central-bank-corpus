@@ -35,7 +35,7 @@ def check_max_pages(value: object, name: str = "repec_max_pages") -> int:
 
 
 # -- content-check knobs from the environment (issue #21) ------------------
-# The CLI builds Config() with its defaults, so an operator tunes these three
+# The CLI builds Config() with its defaults, so an operator tunes these
 # fields through the environment (Dockge compose `environment:`), read when a
 # Config is built without an explicit value. An invalid value must never
 # crash a night: it prints one loud WARNING on stderr (once per process and
@@ -95,6 +95,41 @@ def _env_pdf_url_served_html() -> str:
     _env_warn("CB_PDF_URL_SERVED_HTML", raw,
               " or ".join(PDF_URL_SERVED_HTML_MODES), _DEFAULT_PDF_URL_SERVED_HTML)
     return _DEFAULT_PDF_URL_SERVED_HTML
+
+
+_DEFAULT_SOURCE_MAX_FAILED_FRACTION = 0.2
+_DEFAULT_SOURCE_MIN_FAILED = 5
+
+
+def _env_source_max_failed_fraction() -> float:
+    """CB_SOURCE_MAX_FAILED_FRACTION (TASK-72): a number in (0, 1]."""
+    raw = os.environ.get("CB_SOURCE_MAX_FAILED_FRACTION", "")
+    if not raw.strip():
+        return _DEFAULT_SOURCE_MAX_FAILED_FRACTION
+    try:
+        v = float(raw.strip())
+    except ValueError:
+        v = -1.0
+    if not 0 < v <= 1:
+        _env_warn("CB_SOURCE_MAX_FAILED_FRACTION", raw, "a number in (0, 1]",
+                  _DEFAULT_SOURCE_MAX_FAILED_FRACTION)
+        return _DEFAULT_SOURCE_MAX_FAILED_FRACTION
+    return v
+
+
+def _env_source_min_failed() -> int:
+    """CB_SOURCE_MIN_FAILED (TASK-72): an int >= 1."""
+    raw = os.environ.get("CB_SOURCE_MIN_FAILED", "")
+    if not raw.strip():
+        return _DEFAULT_SOURCE_MIN_FAILED
+    try:
+        n = int(raw.strip())
+    except ValueError:
+        n = 0
+    if n < 1:
+        _env_warn("CB_SOURCE_MIN_FAILED", raw, "an int >= 1", _DEFAULT_SOURCE_MIN_FAILED)
+        return _DEFAULT_SOURCE_MIN_FAILED
+    return n
 
 
 def _user_agent() -> str:
@@ -250,6 +285,16 @@ class Config:
     # night from alarming.
     bis_max_failed_fraction: float = 0.2
     bis_min_failed: int = 5
+    # The same rule for every other source (TASK-72, Marc 2026-12-22): a
+    # bank whose failed downloads number at least `source_min_failed` AND
+    # exceed `source_max_failed_fraction` of its downloads tried (saved +
+    # failed) ends the run degraded (rc 3), even with new documents
+    # (pipeline.judge_failure_share). Before, one new document hid any
+    # number of failures (review 12-21 I5: 1 new + 40 failed = rc 0).
+    # Operator overrides: CB_SOURCE_MAX_FAILED_FRACTION / CB_SOURCE_MIN_FAILED
+    # (an invalid value warns once and the default applies).
+    source_max_failed_fraction: float = field(default_factory=_env_source_max_failed_fraction)
+    source_min_failed: int = field(default_factory=_env_source_min_failed)
     # TASK-74.1: an HTML-only BIS speech page is kept as fetched, but its PDF
     # is printed from the text under this selector only
     # (sources/bis_speech_text.py), not the whole page (the site menu was
@@ -309,7 +354,7 @@ class Config:
         for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every",
                      "bis_twin_days", "bis_unbridged_match_days", "bis_held_fallback_days",
                      "bis_bridge_max_consecutive_errors", "bis_min_failed",
-                     "bis_speech_min_words"):
+                     "source_min_failed", "bis_speech_min_words"):
             v = getattr(self, name)
             low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days",
                                 "bis_unbridged_match_days", "bis_held_fallback_days") else 1
@@ -317,7 +362,7 @@ class Config:
                 raise ValueError(f"Config.{name} must be an int >= {low}, got {v!r}")
 
         for name in ("bis_bridge_min_title_match", "bis_twin_min_match",
-                     "bis_max_failed_fraction"):
+                     "bis_max_failed_fraction", "source_max_failed_fraction"):
             t = getattr(self, name)
             if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
                 raise ValueError(f"Config.{name} must be in (0, 1], got {t!r}")

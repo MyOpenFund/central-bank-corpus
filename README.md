@@ -190,7 +190,20 @@ persistent failure still ends the nightly sync as failed, because each per-bank 
 run-report line to `data/runs.jsonl` (run id, per-source counters, fetch
 errors, `bad_content` — failed documents whose URLs served the wrong bytes —,
 an explicit `truncated` flag) and exits honestly: `0` clean, `1`
-fatal, `3` degraded — a run that did no useful work never exits 0. An HTTP 404
+fatal, `3` degraded — a run that did no useful work never exits 0. Two more rules make a
+partly failed run degraded even when other documents were new (TASK-72): a native bank/type
+whose **every** listing request failed (a block, or every listing URL gone) is a truncation,
+whatever other banks found (one failed listing among good ones is only logged, e.g. a year
+page not published yet); and a bank (or a RePEc series) whose failed downloads number at
+least `Config.source_min_failed` (5) **and** exceed `Config.source_max_failed_fraction`
+(20 %) of its downloads tried ends the run at `3` (the BIS rule of `bis-sitemap`, for every
+source; before, one new document hid any number of failures). The operator sets both through
+`CB_SOURCE_MAX_FAILED_FRACTION` / `CB_SOURCE_MIN_FAILED` (an invalid value warns once and the
+default applies). With `--rounds` > 1 both rules judge the last round, so a failure a later
+round recovered does not degrade the run. A failed retry of a URL already in the quarantine
+(the Sunday sweep, `QUARANTINE_RETRY=1`) is left out of both shares, BIS and per source: it is
+counted apart (`error-quarantined`, a sub-count of `error`), so 44 dead URLs retried every
+Sunday do not degrade it; a URL failing its first nights still counts. An HTTP 404
 on an IDEAS listing page after the last one (not linked from the previous page)
 ends the RePEc walk cleanly (no truncation; the run can still be degraded for
 other reasons); a 404 on page 1, or on a page the previous one links to, stays a
@@ -359,8 +372,10 @@ python -m cb_corpus replace-artifact --plan deploy/plans/2026-11-19-audit-pdfs.c
 - `retire`: `candidates` = `duplicate-of:<owner doc_id>`, a real PDF owner whose file passes
   the content check and matches its `sha256` (and is not the retired row's file itself, nor
   a hard link of it). `--write` stamps the retired row's `document_url`
-  / `source_url` on the owner (`alt_urls` / `alt_source_urls`, as duplicate-content
-  stamping does) plus a `retired_duplicates` audit entry, moves the file to
+  / `source_url`, and all of its own `alt_urls` / `alt_source_urls`, on the owner
+  (`alt_urls` / `alt_source_urls`, as duplicate-content stamping does) plus a
+  `retired_duplicates` audit entry, followed by the retired row's own
+  `retired_duplicates` entries (chained retire), moves the file to
   `data/raw_orphans/` and removes the row from its manifest. The vault soft-deletes it at
   its next full ingest (the row stops being seen).
 
@@ -533,7 +548,9 @@ expectation, TOML having no null).
 - **Convergence** — `--rounds N` (or `run(max_rounds=N)`) re-crawls until a round adds nothing
   new and reports no errors, filling transient-failure gaps.
 - **Visible failures** — discovery fetch failures are appended to `data/discovery_errors.jsonl`
-  instead of being swallowed, so an incomplete run is detectable.
+  instead of being swallowed, so an incomplete run is detectable. Every native walk is also
+  tallied (`BankAdapter._walk_native`): when all its listing requests fail, it is recorded as
+  blocked and the run ends at rc `3` (see Operations).
 
 ## Adding a bank adapter
 
