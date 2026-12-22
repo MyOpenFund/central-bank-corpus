@@ -258,9 +258,15 @@ def mass_failure(counts: dict[str, int], cfg: Config,
     - pages: speech pages that could not be fetched or decided over pages
       examined.
 
+    Failed retries of already-quarantined URLs are not counted.
     `frac` / `floor` default to the BIS settings (bis_max_failed_fraction,
     bis_min_failed); judge_failure_share passes the per-source ones."""
-    downloads, saved = counts.get("error", 0), counts.get("saved", 0)
+    # Failed retries of URLs already in the quarantine (the Sunday sweep's
+    # QUARANTINE_RETRY=1, save_many's "error-quarantined" sub-count) are
+    # known-dead, not tonight's failures: out of the share, numerator and
+    # denominator (Marc, 2026-12-22).
+    downloads = max(0, counts.get("error", 0) - counts.get("error-quarantined", 0))
+    saved = counts.get("saved", 0)
     examined = max(examined, detail_failures)
     frac = cfg.bis_max_failed_fraction if frac is None else frac
     floor = cfg.bis_min_failed if floor is None else floor
@@ -280,7 +286,9 @@ def judge_failure_share(code: str, counts: dict[str, int], cfg: Config,
     """The BIS failure-share rule for any source (TASK-72): when `code`'s
     failed downloads number at least Config.source_min_failed and exceed
     Config.source_max_failed_fraction of its downloads tried, the run is
-    degraded (rc 3) even if documents were new. Returns the reason, or None."""
+    degraded (rc 3) even if documents were new. Failed retries of URLs
+    already quarantined ("error-quarantined") are not counted. Returns the
+    reason, or None."""
     why = mass_failure(counts, cfg, frac=cfg.source_max_failed_fraction,
                        floor=cfg.source_min_failed)
     if why:

@@ -74,11 +74,14 @@ class SourceStats:
         """Fold a storage.save_many-style {status: count} dict into the stats.
 
         Its "bad-content" key is a sub-count of "error" (save_many), so it
-        feeds `bad_content` and is left out of docs_seen."""
+        feeds `bad_content` and is left out of docs_seen; so is
+        "error-quarantined" (failed retries of already-quarantined URLs,
+        which only pipeline.judge_failure_share reads)."""
         self.docs_new += counts.get("saved", 0)
         self.docs_failed += counts.get("error", 0)
         self.bad_content += counts.get("bad-content", 0)
-        self.docs_seen += sum(v for k, v in counts.items() if k != "bad-content")
+        self.docs_seen += sum(v for k, v in counts.items()
+                              if k not in ("bad-content", "error-quarantined"))
 
     def to_dict(self) -> dict:
         return {

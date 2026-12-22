@@ -263,3 +263,86 @@ def test_share_settings_are_validated():
     for bad in (0, -1, True, 2.5):
         with pytest.raises(ValueError):
             Config(source_min_failed=bad)
+
+
+# ---- quarantined retries are left out of the share (Marc 2026-12-22) ---
+
+def _quarantined_storage(tmp_path, monkeypatch, dead, alive_ok=0, alive_dead=0):
+    """A Storage on the Sunday sweep (QUARANTINE_RETRY=1) whose `dead` URLs
+    are already quarantined (seeded) and fail again; plus `alive_ok` new URLs
+    that save and `alive_dead` new URLs that fail for the first time."""
+    from cb_corpus.models import DocRecord
+    from cb_corpus.storage import Storage
+    from tests.conftest import pdf_body
+    monkeypatch.setenv("QUARANTINE_RETRY", "1")
+    st = Storage(Config(data_dir=tmp_path))
+    recs = []
+    for i in range(dead):
+        url = f"https://ex.test/dead{i}.pdf"
+        st.quarantine.seed(url, "test")
+        recs.append(url)
+    recs += [f"https://ex.test/ok{i}.pdf" for i in range(alive_ok)]
+    recs += [f"https://ex.test/new-dead{i}.pdf" for i in range(alive_dead)]
+
+    def get_bytes(url):
+        if "ok" in url:
+            return pdf_body(f"%PDF-1.4 {url}".encode()), "application/pdf"
+        raise RuntimeError("HTTP 404")
+    st.fetcher.get_bytes = get_bytes
+    records = [DocRecord(bank_code="gb", doc_type=DocType.D1, title=u, document_url=u,
+                         date=date(2026, 12, 20), mime_type="application/pdf") for u in recs]
+    return st, records
+
+
+def test_quarantined_retries_are_counted_apart(tmp_path, monkeypatch):
+    st, recs = _quarantined_storage(tmp_path, monkeypatch, dead=3, alive_ok=2, alive_dead=1)
+    counts = st.save_many(recs)
+    assert counts["error"] == 4 and counts["error-quarantined"] == 3
+    assert counts["saved"] == 2
+    report = RunReport("central-bank-corpus", "repec")
+    report.source("gb").record_saved_counts(counts)
+    assert report.source("gb").docs_seen == 6          # the sub-count is not a 7th record
+
+
+def test_no_retry_bypass_means_no_quarantined_failures(tmp_path, monkeypatch):
+    st, recs = _quarantined_storage(tmp_path, monkeypatch, dead=3, alive_ok=1)
+    monkeypatch.delenv("QUARANTINE_RETRY")              # a weekday: skipped, not retried
+    counts = st.save_many(recs)
+    assert counts.get("skip", 0) == 3 and "error-quarantined" not in counts
+
+
+def _sunday(tmp_path, quarantined, real_failed, saved):
+    report = RunReport("central-bank-corpus", "repec")
+    counts = {"saved": saved, "error": quarantined + real_failed,
+              "error-quarantined": quarantined}
+    report.source("gb").record_saved_counts(counts)
+    pipeline.judge_failure_share("repec:gb", counts, Config(data_dir=tmp_path), report)
+    return report.finish()
+
+
+def test_sunday_44_quarantined_retries_alone_stay_ok(tmp_path):
+    assert _sunday(tmp_path, quarantined=44, real_failed=0, saved=3) == 0
+
+
+def test_sunday_real_failures_just_under_the_threshold_stay_ok(tmp_path):
+    # 5 real of 25 tried (20 %), with 44 quarantined retries left out
+    assert _sunday(tmp_path, quarantined=44, real_failed=5, saved=20) == 0
+
+
+def test_sunday_real_failures_just_over_the_threshold_degrade(tmp_path):
+    # 6 real of 26 tried (23 %)
+    assert _sunday(tmp_path, quarantined=44, real_failed=6, saved=20) == 3
+
+
+def test_a_url_failing_its_first_nights_still_counts(tmp_path, monkeypatch):
+    """Only a URL ALREADY quarantined before the save is left out: one that
+    fails tonight (and may enter the quarantine tonight) is a real failure."""
+    st, recs = _quarantined_storage(tmp_path, monkeypatch, dead=0, alive_ok=1, alive_dead=6)
+    counts = st.save_many(recs)
+    assert counts["error"] == 6 and counts.get("error-quarantined", 0) == 0
+
+
+def test_the_bis_rule_leaves_quarantined_retries_out_too(tmp_path):
+    cfg = Config(data_dir=tmp_path)
+    assert pipeline.mass_failure({"saved": 3, "error": 44, "error-quarantined": 44}, cfg) is None
+    assert pipeline.mass_failure({"saved": 20, "error": 50, "error-quarantined": 44}, cfg)

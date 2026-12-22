@@ -186,8 +186,10 @@ least `Config.source_min_failed` (5) **and** exceed `Config.source_max_failed_fr
 source; before, one new document hid any number of failures). The operator sets both through
 `CB_SOURCE_MAX_FAILED_FRACTION` / `CB_SOURCE_MIN_FAILED` (an invalid value warns once and the
 default applies). With `--rounds` > 1 both rules judge the last round, so a failure a later
-round recovered does not degrade the run. On the Sunday sweep, the retried quarantined URLs
-count as failed downloads too. An HTTP 404
+round recovered does not degrade the run. A failed retry of a URL already in the quarantine
+(the Sunday sweep, `QUARANTINE_RETRY=1`) is left out of both shares, BIS and per source: it is
+counted apart (`error-quarantined`, a sub-count of `error`), so 44 dead URLs retried every
+Sunday do not degrade it; a URL failing its first nights still counts. An HTTP 404
 on an IDEAS listing page after the last one (not linked from the previous page)
 ends the RePEc walk cleanly (no truncation; the run can still be degraded for
 other reasons); a 404 on page 1, or on a page the previous one links to, stays a
