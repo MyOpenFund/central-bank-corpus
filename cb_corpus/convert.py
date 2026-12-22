@@ -16,7 +16,9 @@ from typing import Optional
 from .config import Config
 from .htmlpdf import RenderRefused, find_chrome, render_allowed, render_url_to_pdf
 from .models import URL_KEY
-from .storage import apply_row_updates, iter_manifest_rows, render_pdf_checked
+from .sources.bis_speech_text import SpeechTextMissing
+from .storage import (apply_row_updates, is_bis_speech_row, iter_manifest_rows,
+                      print_bis_speech, render_pdf_checked)
 
 
 def _ext_swap(path: Path, new_ext: str) -> Path:
@@ -34,6 +36,8 @@ def convert_existing(config: Optional[Config] = None,
       skip-already  - already a .pdf next to the manifest entry.
       error         - Chrome conversion failed, or its output failed the
                       PDF check (no .pdf is left behind either way).
+      no-text       - a BIS speech page (TASK-74.1) without its speech text;
+                      row untouched.
       refused       - URL refused by the render guard (htmlpdf.render_allowed:
                       private network, non-http scheme, ...); Chrome never
                       launched, row untouched. Always present (also in dry run).
@@ -90,6 +94,25 @@ def _convert_one(row: dict, *, dry_run: bool,
         return "skip-already"
     if not html_path.exists():
         return "skip-missing"
+    if is_bis_speech_row(row.get("doc_type"), row.get(URL_KEY) or ""):
+        # TASK-74.1: a BIS speech page is printed from its stored page's
+        # speech text, offline -- never the live page (site menu).
+        if dry_run:
+            return "converted"  # would-be
+        try:
+            print_bis_speech(html_path.read_bytes(), pdf_path, cfg,
+                             title=row.get("title") or "", date_text=row.get("date") or "",
+                             url=row.get(URL_KEY), label="convert-html")
+        except SpeechTextMissing as exc:
+            print(f"[convert-html] no speech text in {html_path}: {exc}",
+                  file=sys.stderr, flush=True)
+            return "no-text"
+        except Exception:
+            return "error"
+        row["mime_type"] = "application/pdf"
+        row["local_path"] = cfg.stored_path(pdf_path)
+        row["html_path"] = cfg.stored_path(html_path)
+        return "converted"
     reason = render_allowed(row.get(URL_KEY) or "", cfg, resolver=resolver)
     if reason:
         print(f"[convert-html] render refused for {row.get(URL_KEY)}: {reason}",

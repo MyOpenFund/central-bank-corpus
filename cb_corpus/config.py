@@ -250,6 +250,14 @@ class Config:
     # night from alarming.
     bis_max_failed_fraction: float = 0.2
     bis_min_failed: int = 5
+    # TASK-74.1: an HTML-only BIS speech page is kept as fetched, but its PDF
+    # is printed from the text under this selector only
+    # (sources/bis_speech_text.py), not the whole page (the site menu was
+    # about a third of the words). Fewer than
+    # `bis_speech_min_words` words under it (smallest of 163 measured in
+    # R13: 199) is a content-check failure, never a silent fallback.
+    bis_speech_text_selector: str = "article div.text__component"
+    bis_speech_min_words: int = 100
     render_blocked_networks: tuple[str, ...] = (
         "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
         "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4",
@@ -300,7 +308,8 @@ class Config:
                 f"Config.bis_drupal_floor must be a date, got {self.bis_drupal_floor!r}")
         for name in ("bis_bridge_margin_days", "bis_fresh_days", "bis_bridge_flush_every",
                      "bis_twin_days", "bis_unbridged_match_days", "bis_held_fallback_days",
-                     "bis_bridge_max_consecutive_errors", "bis_min_failed"):
+                     "bis_bridge_max_consecutive_errors", "bis_min_failed",
+                     "bis_speech_min_words"):
             v = getattr(self, name)
             low = 0 if name in ("bis_bridge_margin_days", "bis_twin_days",
                                 "bis_unbridged_match_days", "bis_held_fallback_days") else 1
@@ -312,6 +321,11 @@ class Config:
             t = getattr(self, name)
             if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
                 raise ValueError(f"Config.{name} must be in (0, 1], got {t!r}")
+
+        sel = self.bis_speech_text_selector
+        if not isinstance(sel, str) or not sel.strip():
+            raise ValueError(
+                f"Config.bis_speech_text_selector must be a non-empty CSS selector, got {sel!r}")
 
         m = self.min_pdf_bytes
         if isinstance(m, bool) or not isinstance(m, int) or m < 0:

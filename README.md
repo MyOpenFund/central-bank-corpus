@@ -22,7 +22,18 @@ no machine-translated or model-generated text.
 - **BIS speech index** (`sources/bis_speeches.py`) → speeches (C1) for all 63 banks from the
   BIS Drupal XML sitemap (`/sitemap.xml` → paged `/default/sitemap.xml?page=N`, speeches at
   `/speeches/YYYYMMDD-<slug>`, since mid-2026); keeps the **original PDF** (the page's PDF
-  button) or, for the many speeches BIS now publishes without one, the **HTML page** itself.
+  button) or, for the many speeches BIS now publishes without one, the **HTML page** itself
+  (`html_path`), printed to PDF from its **speech text only** (`sources/bis_speech_text.py`:
+  `Config.bis_speech_text_selector`, `article div.text__component`, footnotes included; the
+  site menu, about a third of the page, is left out), offline by a local Chrome print. A page
+  without that text (fewer than `Config.bis_speech_min_words`, 100) or a failed print is a
+  failed download, never a row holding the menu, and ends the run at rc `3` on the first one
+  (a template change); after five nights such a URL is quarantined like any other, so only the
+  Sunday sweep shows it again. Speeches stored before this rule are re-printed offline by
+  `bis-speech-text --write` (dry run without `--write`: `doc_id words` per row; exit `3` when a
+  row has no text, no stored page, or fails to print), which appends every re-printed `doc_id`
+  to `data/reports/bis_speech_text.jsonl` for re-embedding (last line per `doc_id` wins);
+  `convert-html` and `retry-html` print such rows the same way, never from the live page.
   More than `Config.bis_max_failed_fraction` (20 %) failed downloads, and at least
   `Config.bis_min_failed` (5), end the run at rc `3`. The walker never
   goes below `Config.bis_drupal_floor` (2026-06-01): older speeches stay under their legacy
@@ -76,8 +87,10 @@ no machine-translated or model-generated text.
   query (archive.org indexes URLs without it).
 - **HTML→PDF** (`htmlpdf.py`) → HTML-only documents (e.g. ECB monetary-policy accounts) are
   rendered to PDF via headless Chrome; the **raw HTML is also kept** (`html_path`). Chrome runs
-  with `--no-sandbox`, so **every** launch (Storage, `convert-html`, `retry-html`) goes through one
-  guard (`htmlpdf.render_allowed`): a render is **refused** when the URL is not http(s), contains a
+  with `--no-sandbox`, so **every** launch of a URL (Storage, `convert-html`, `retry-html`) goes
+  through one guard (`htmlpdf.render_allowed`; the one exception is the local print of a BIS
+  speech text, `htmlpdf.render_local_html_to_pdf`: only our own sanitised document, with a CSP
+  forbidding every sub-resource, no host-name resolution and a fresh profile): a render is **refused** when the URL is not http(s), contains a
   backslash/whitespace/control character, or its host is, or resolves to, an address in
   `Config.render_blocked_networks` (default: loopback, RFC 1918, link-local incl. cloud metadata,
   CGNAT `100.64.0.0/10` = the tailnet, multicast/reserved, the IPv6 equivalents, and IPv6 forms

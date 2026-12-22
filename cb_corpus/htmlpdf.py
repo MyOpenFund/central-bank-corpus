@@ -4,10 +4,12 @@ Used by Storage to render text/html responses (e.g. ECB monetary policy
 accounts) into PDFs so the corpus stays uniform for downstream ingestion
 (eigenmind handles PDF, not HTML).
 
-Render guard: Chrome runs with --no-sandbox, so every launch goes through
-`render_allowed` (see there) -- render_url_to_pdf and chrome_print_to_pdf
-check it before starting Chrome and raise RenderRefused otherwise. All the
-callers (Storage, convert-html, retry-html) share this one choke point.
+Render guard: Chrome runs with --no-sandbox, so every launch of a URL goes
+through `render_allowed` (see there) -- render_url_to_pdf and
+chrome_print_to_pdf check it before starting Chrome and raise RenderRefused
+otherwise. All the callers (Storage, convert-html, retry-html) share this one
+choke point. The exception is render_local_html_to_pdf (BIS speech text,
+TASK-74.1): a local file of our own making, with its own gate.
 
 Why Chrome and not the cached HTML file:
   ECB pages reference CSS by relative URL; rendering the local cached .html
@@ -201,6 +203,50 @@ def chrome_print_to_pdf(chrome: str, url: str, output: Path, user_data_dir: str,
     cmd = _chrome_cmd(chrome, url, output, user_data_dir, extra_args)
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=timeout)
+
+
+#: Chrome flags of a local print (TASK-74.1): no host name can be resolved,
+#: and no date/title/URL header or footer (the URL would be the temp file).
+LOCAL_PRINT_ARGS: tuple[str, ...] = ("--host-resolver-rules=MAP * ~NOTFOUND",
+                                     "--no-pdf-header-footer")
+
+
+def render_local_html_to_pdf(html: bytes, output: Path,
+                             chrome: Optional[str] = None,
+                             timeout: float = 60.0) -> None:
+    """Print a document made by sources.bis_speech_text.speech_text_document
+    to `output` with headless Chrome, from a private temp file: no network.
+
+    The one Chrome launch that does not go through `render_allowed`: there is
+    no URL to check. Instead it refuses (RenderRefused) any bytes that do not
+    carry that document's marker, so only our own sanitised document (no
+    attribute that loads anything, a CSP forbidding every sub-resource)
+    reaches it; LOCAL_PRINT_ARGS also stop Chrome resolving any host name. A
+    fresh profile per call: nothing is shared with the live renders.
+
+    Raises RuntimeError if Chrome is not found, fails, times out or writes
+    no PDF."""
+    from .sources.bis_speech_text import is_speech_text_document
+    if not is_speech_text_document(html):
+        raise RenderRefused("<local document>", "not a generated speech-text document")
+    chrome = chrome or find_chrome()
+    if chrome is None:
+        raise RuntimeError("no Chrome / Chromium binary found")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="cbc_local_print_") as tmpdir:
+        src = Path(tmpdir) / "speech.html"
+        src.write_bytes(html)
+        profile = Path(tmpdir) / "profile"
+        cmd = _chrome_cmd(chrome, src.as_uri(), output, str(profile), LOCAL_PRINT_ARGS)
+        try:
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=timeout)
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(f"Chrome failed (exit {e.returncode}) on a local print") from e
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"Chrome timed out after {timeout}s on a local print") from e
+    if not output.exists() or output.stat().st_size == 0:
+        raise RuntimeError("Chrome produced no PDF for a local print")
 
 
 def _guard(url: str, cfg: Optional[Config], resolver: Optional[Callable]) -> None:

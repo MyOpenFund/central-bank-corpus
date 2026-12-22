@@ -328,6 +328,15 @@ def run_bis_sitemap(since: Optional[date] = None,
         print(f"bis-sitemap: {failure}", file=sys.stderr, flush=True)
         if report is not None:
             report.degrade(f"bis-sitemap: {failure}")
+    if storage.bis_text_missing:
+        # TASK-74.1: one speech page without its text already means the BIS
+        # template may have changed; a few such pages a night would never
+        # reach the mass_failure floor.
+        why = (f"bis-sitemap: {storage.bis_text_missing} speech page(s) without speech text "
+               f"under {cfg.bis_speech_text_selector!r} (template change?)")
+        print(why, file=sys.stderr, flush=True)
+        if report is not None:
+            report.degrade(why)
     return counts
 
 

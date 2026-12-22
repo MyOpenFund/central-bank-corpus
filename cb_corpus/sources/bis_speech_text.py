@@ -1,0 +1,131 @@
+"""The text of an HTML-only BIS speech, without the site around it (TASK-74.1).
+
+A BIS speech published only as a page (`https://www.bis.org/speeches/<slug>`,
+no PDF) used to be stored as the whole page and printed to PDF from the live
+URL: the site menu, the authors box and the related links (about a third of
+the words) went into the text the RAG indexes. The speech itself is the
+content of `article div.text__component` (Config.bis_speech_text_selector),
+footnotes included.
+
+`speech_text_document` turns the fetched page into a small standalone HTML
+document: the record's title and date, then that content, sanitised to text
+and a few structural tags, with no attribute but `colspan`/`rowspan`, a
+marker meta (MARKER) and a Content-Security-Policy that forbids every
+sub-resource. Only a document carrying the marker may be printed by
+htmlpdf.render_local_html_to_pdf (a local file, no network).
+"""
+from __future__ import annotations
+
+import html
+import re
+from urllib.parse import urlsplit
+
+from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4.element import Comment, Doctype, ProcessingInstruction, Declaration, CData
+
+#: Version of the extraction, written into every generated document.
+MARKER = "bis-speech-text v1"
+_MARKER_META = f'<meta name="cb-corpus-extract" content="{MARKER}">'
+_MARKER_RE = re.compile(rb'<meta name="cb-corpus-extract" content="bis-speech-text v\d+">')
+
+_BIS_HOSTS = frozenset({"www.bis.org", "bis.org"})
+
+#: Tags kept (without attributes, except _KEPT_ATTRS); any other tag is
+#: unwrapped (its text kept) unless listed in _DROPPED.
+_KEPT = frozenset({"p", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote",
+                   "strong", "b", "em", "i", "sup", "sub", "br", "table", "thead",
+                   "tbody", "tfoot", "tr", "th", "td", "caption"})
+_KEPT_ATTRS = frozenset({"colspan", "rowspan"})
+#: Tags removed with everything inside them (code, embedded or replaced
+#: content, forms).
+_DROPPED = frozenset({"script", "style", "noscript", "template", "iframe", "frame",
+                      "frameset", "object", "embed", "applet", "img", "picture",
+                      "source", "svg", "math", "video", "audio", "track", "canvas",
+                      "map", "area", "form", "input", "select", "option", "textarea",
+                      "link", "meta", "base", "head", "title"})
+
+_CSS = ("body{font-family:Georgia,serif;font-size:11pt;line-height:1.45;margin:2cm}"
+        "h1{font-size:16pt}h1+p{color:#444}table{border-collapse:collapse}"
+        "td,th{border:1px solid #999;padding:2px 4px}")
+
+
+class SpeechTextMissing(ValueError):
+    """The page holds no speech text under the selector, or too little."""
+
+
+def is_bis_speech_page(url: str) -> bool:
+    """Whether `url` is a BIS speech page (not its PDF): host www.bis.org or
+    bis.org, a path under /speeches/ with a slug, not ending in .pdf."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    path = parts.path or ""
+    return (parts.scheme.lower() in ("http", "https") and host in _BIS_HOSTS
+            and path.startswith("/speeches/") and len(path) > len("/speeches/")
+            and not path.lower().endswith(".pdf"))
+
+
+def is_speech_text_document(data: bytes) -> bool:
+    """Whether `data` is a document made by speech_text_document (its marker
+    meta in the first 2 KiB)."""
+    return bool(_MARKER_RE.search(data[:2048]))
+
+
+def _clean(node: Tag) -> None:
+    """Sanitise `node`'s descendants in place (see the module docstring)."""
+    for child in list(node.children):
+        if isinstance(child, (Comment, Doctype, ProcessingInstruction, Declaration, CData)):
+            child.extract()
+        elif isinstance(child, Tag):
+            name = (child.name or "").lower()
+            if name in _DROPPED:
+                child.decompose()
+                continue
+            _clean(child)
+            if name in _KEPT:
+                child.attrs = {k: v for k, v in child.attrs.items()
+                               if k.lower() in _KEPT_ATTRS and re.fullmatch(r"\d{1,3}", str(v))}
+            else:
+                # A block-level wrapper must still separate words: unwrap
+                # with a space on each side.
+                child.insert_before(NavigableString(" "))
+                child.insert_after(NavigableString(" "))
+                child.unwrap()
+
+
+def speech_text_document(page: bytes, *, title: str, date_text: str,
+                         selector: str, min_words: int, source_url: str = "") -> bytes:
+    """The clean document of a BIS speech page (UTF-8 bytes): `title` as
+    heading, then `date_text` and a "Source: <source_url>" line when given,
+    then the sanitised matches of `selector` (a match nested inside an
+    earlier one is not repeated).
+
+    Raises SpeechTextMissing when nothing matches `selector` or the matches
+    hold fewer than `min_words` words."""
+    soup = BeautifulSoup(page.decode("utf-8", errors="replace"), "lxml")
+    found = soup.select(selector)
+    parts = [p for p in found if not any(q is not p and q in p.parents for q in found)]
+    if not parts:
+        raise SpeechTextMissing(f"nothing matches {selector!r}")
+    fragments: list[str] = []
+    words = 0
+    for part in parts:
+        _clean(part)
+        words += len(part.get_text(" ", strip=True).split())
+        fragments.append(part.decode_contents())
+    if words < min_words:
+        raise SpeechTextMissing(f"{words} words under {selector!r}, fewer than {min_words}")
+    head = ('<meta charset="utf-8">'
+            f"{_MARKER_META}"
+            "<meta http-equiv=\"Content-Security-Policy\" "
+            "content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+            f"<title>{html.escape(title)}</title><style>{_CSS}</style>")
+    date_p = f"<p>{html.escape(date_text)}</p>" if date_text else ""
+    if source_url:
+        date_p += f"<p>Source: {html.escape(source_url)}</p>"
+    doc = (f"<!DOCTYPE html>\n<html><head>{head}</head><body>"
+           f"<h1>{html.escape(title, quote=False)}</h1>{date_p}"
+           + "\n".join(fragments) + "</body></html>\n")
+    return doc.encode("utf-8")
