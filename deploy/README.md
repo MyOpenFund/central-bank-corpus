@@ -382,8 +382,9 @@ weekly run reads corrected dates. Expect exactly this, and nothing else:
   clobbering Sunday's full-sweep logs), one summary line `OK n/n` or
   `PARTIAL k/n FAILED: <codes>` in `nas_runs.log`, and a `data: NAS sync
   <date>` commit on GitHub when discovery changed and the run was clean
-  (`OK n/n`, exit 0); a `PARTIAL` night exits 3 and pushes nothing, the next
-  clean night commits its state (§6). The same directory also
+  (exit 0): only an rc 0 run autocommits. A `PARTIAL` night (or a degraded
+  catalog phase) exits 3 and pushes nothing; the next clean night commits its
+  state (§6). The same directory also
   holds `catalogs.log` (tee'd stdout+stderr of the bis-sitemap/RePEc phases —
   survives a Dockge Update mid-run, unlike a traceback that only ever hit the
   terminal) and a `[sync] bis-sitemap OK` heartbeat line in `nas_runs.log`

@@ -7,6 +7,7 @@ environment without editing the script.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -84,6 +85,17 @@ def test_identity_can_be_overridden_from_the_environment(tmp_path):
     assert ident == "state-bot|bot@example.invalid|state-bot|bot@example.invalid"
 
 
-def test_script_holds_no_personal_address():
-    text = SCRIPT.read_text()
-    assert "@gmail.com" not in text
+# Addresses the deploy files may name: the bot default and the test override.
+_ALLOWED_ADDRESSES = {"cb-corpus-nas@noreply.invalid"}
+
+
+def test_deploy_files_hold_no_personal_address():
+    """No email address in deploy/ other than the bot's (the scripts and the
+    compose examples ship in the public repo and in the image)."""
+    found = {}
+    for path in SCRIPT.parent.rglob("*"):
+        if path.is_file():
+            for addr in re.findall(r"\w[\w.+-]*@[\w-]+\.[\w.-]+", path.read_text(errors="ignore")):
+                if addr not in _ALLOWED_ADDRESSES and addr != "git@github.com":  # ssh remote URL
+                    found.setdefault(addr, []).append(path.name)
+    assert found == {}
