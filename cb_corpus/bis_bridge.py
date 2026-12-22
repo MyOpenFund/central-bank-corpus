@@ -30,6 +30,7 @@ from datetime import date
 from typing import Iterable, Iterator, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
+from .runreport import clip
 from .sources.bis_speeches import speech_slug_date, speech_slug_tail
 from .storage import Storage, normalize_url
 
@@ -288,7 +289,7 @@ def resolve_legacy(fetcher, htm_url: str, retries: int = 1) -> tuple[str, Option
         try:
             r = fetcher.head(htm_url, allow_redirects=False)
         except Exception as exc:  # noqa: BLE001 - retried, then reported
-            info = f"{type(exc).__name__}: {exc}"[:200]
+            info = clip(f"{type(exc).__name__}: {exc}", 200)
             continue
         code = r.status_code
         if code in _REDIRECTS:

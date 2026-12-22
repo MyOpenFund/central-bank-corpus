@@ -23,6 +23,7 @@ from bs4 import BeautifulSoup
 from ..banks import Bank, BIS_63, get_bank
 from ..http import Fetcher
 from ..models import DocRecord
+from ..runreport import clip
 from ..sources.bis_speeches import BISSpeechIndex
 from ..sources.repec import RePEcDiscovery
 from ..taxonomy import DocType, FULL_SCOPE
@@ -326,7 +327,7 @@ class _ListingTally:
             return self._inner.get_text(url, *args, **kwargs)
         except Exception as exc:
             self.failed += 1
-            self.last_failed, self.last_error = url, f"{type(exc).__name__}: {exc}"[:200]
+            self.last_failed, self.last_error = url, clip(f"{type(exc).__name__}: {exc}", 200)
             raise
 
     def __getattr__(self, name):
