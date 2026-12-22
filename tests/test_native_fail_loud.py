@@ -127,6 +127,12 @@ def test_boj_bounded_sync_in_january_also_asks_last_year(monkeypatch):
 
 # ---- the share rule for every source ------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_threshold_env(monkeypatch):
+    monkeypatch.delenv("CB_SOURCE_MAX_FAILED_FRACTION", raising=False)
+    monkeypatch.delenv("CB_SOURCE_MIN_FAILED", raising=False)
+
+
 def _share(tmp_path, error, saved, **cfg_kw):
     report = RunReport("central-bank-corpus", "discover")
     cfg = Config(data_dir=tmp_path, **cfg_kw)
@@ -160,15 +166,92 @@ def test_share_threshold_is_a_setting(tmp_path):
     assert _share(tmp_path, error=4, saved=1, source_min_failed=3) == 3
 
 
-def test_share_rule_reaches_the_run_through_discover(tmp_path, monkeypatch):
-    calls = []
+def _fake_saves(monkeypatch, rounds):
+    """Storage.save_many returns these counts, one dict per call (round)."""
+    from cb_corpus.storage import Storage
+    seq = iter(rounds)
+    # every listing answers an empty page: no network, no failure
+    monkeypatch.setattr(Fetcher, "get_text", lambda self, url, *a, **k: "<html></html>")
 
-    def judge(code, counts, cfg, report):
-        calls.append(code)
-    monkeypatch.setattr(pipeline, "judge_failure_share", judge)
-    _block_everything(monkeypatch)
-    _run(tmp_path, ["de"])
-    assert calls == ["de"]
+    def save_many(self, recs, **k):
+        list(recs)                     # the walk runs, as in a real save
+        return dict(next(seq, {}))
+    monkeypatch.setattr(Storage, "save_many", save_many)
+
+
+def test_real_counts_degrade_a_discover_run(tmp_path, monkeypatch):
+    _fake_saves(monkeypatch, [{"saved": 1, "error": 40}])
+    report = RunReport("central-bank-corpus", "discover")
+    pipeline.run(bank_codes=["de"], scope=(DocType.D1,), dry_run=False, native_only=True,
+                 config=Config(data_dir=tmp_path), report=report)
+    assert report.finish() == 3
+    assert any("40 of 41 downloads failed" in w for w in report.to_dict()["warnings"])
+
+
+def test_a_failure_a_later_round_recovers_does_not_degrade(tmp_path, monkeypatch):
+    _fake_saves(monkeypatch, [{"saved": 20, "error": 6}, {"saved": 6}, {}])
+    report = RunReport("central-bank-corpus", "discover")
+    pipeline.run(bank_codes=["de"], scope=(DocType.D1,), dry_run=False, native_only=True,
+                 max_rounds=3, config=Config(data_dir=tmp_path), report=report)
+    assert report.finish() == 0
+
+
+def test_a_blocked_walk_a_later_round_recovers_does_not_truncate(tmp_path, monkeypatch):
+    from cb_corpus.adapters.base import BankAdapter
+    state = {"n": 0}
+
+    def walk(self, doc_type, since):
+        state["n"] += 1
+        if state["n"] == 1:
+            self.errors.append({"bank": self.bank.code, "context": "D1 listing",
+                                "error": "Blocked: every listing request failed (1 of 1)",
+                                "blocked": True})
+        return iter(())
+    monkeypatch.setattr(BankAdapter, "_walk_native", walk)
+    _fake_saves(monkeypatch, [{}, {}, {}])
+    report = RunReport("central-bank-corpus", "discover")
+    pipeline.run(bank_codes=["de"], scope=(DocType.D1,), dry_run=False, native_only=True,
+                 max_rounds=3, config=Config(data_dir=tmp_path), report=report)
+    assert state["n"] == 2 and not report.source("de").truncated
+
+
+def test_blocked_sample_comes_first(tmp_path, monkeypatch):
+    from cb_corpus.adapters.base import BankAdapter
+
+    def walk(self, doc_type, since):
+        for i in range(6):
+            self.errors.append({"bank": "de", "context": "x", "error": f"HTTP 500 #{i}"})
+        self.errors.append({"bank": "de", "context": "D1 listing", "blocked": True,
+                            "error": "Blocked: every listing request failed (7 of 7)"})
+        return iter(())
+    monkeypatch.setattr(BankAdapter, "_walk_native", walk)
+    report = _run(tmp_path, ["de"])
+    src = report.source("de")
+    assert "Blocked" in src.error_samples[0] and src.truncated
+
+
+def test_share_rule_on_a_repec_series(tmp_path, monkeypatch):
+    from cb_corpus.sources.repec import SERIES
+    code = next(iter(SERIES))
+    _fake_saves(monkeypatch, [{"saved": 2, "error": 30}])
+    report = RunReport("central-bank-corpus", "repec")
+    pipeline.run_repec(bank_codes=[code], dry_run=False, config=Config(data_dir=tmp_path),
+                       report=report)
+    assert report.finish() == 3
+    assert any(w.startswith(f"repec:{code}:") for w in report.to_dict()["warnings"])
+
+
+def test_thresholds_from_the_environment(monkeypatch, capsys):
+    monkeypatch.setenv("CB_SOURCE_MAX_FAILED_FRACTION", "0.5")
+    monkeypatch.setenv("CB_SOURCE_MIN_FAILED", "3")
+    c = Config()
+    assert c.source_max_failed_fraction == 0.5 and c.source_min_failed == 3
+    monkeypatch.setenv("CB_SOURCE_MAX_FAILED_FRACTION", "1.5")
+    monkeypatch.setenv("CB_SOURCE_MIN_FAILED", "zero")
+    c = Config()
+    assert c.source_max_failed_fraction == 0.2 and c.source_min_failed == 5
+    err = capsys.readouterr().err
+    assert "CB_SOURCE_MAX_FAILED_FRACTION" in err and "CB_SOURCE_MIN_FAILED" in err
 
 
 def test_share_settings_are_validated():

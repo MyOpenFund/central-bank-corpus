@@ -35,7 +35,7 @@ def check_max_pages(value: object, name: str = "repec_max_pages") -> int:
 
 
 # -- content-check knobs from the environment (issue #21) ------------------
-# The CLI builds Config() with its defaults, so an operator tunes these three
+# The CLI builds Config() with its defaults, so an operator tunes these
 # fields through the environment (Dockge compose `environment:`), read when a
 # Config is built without an explicit value. An invalid value must never
 # crash a night: it prints one loud WARNING on stderr (once per process and
@@ -95,6 +95,41 @@ def _env_pdf_url_served_html() -> str:
     _env_warn("CB_PDF_URL_SERVED_HTML", raw,
               " or ".join(PDF_URL_SERVED_HTML_MODES), _DEFAULT_PDF_URL_SERVED_HTML)
     return _DEFAULT_PDF_URL_SERVED_HTML
+
+
+_DEFAULT_SOURCE_MAX_FAILED_FRACTION = 0.2
+_DEFAULT_SOURCE_MIN_FAILED = 5
+
+
+def _env_source_max_failed_fraction() -> float:
+    """CB_SOURCE_MAX_FAILED_FRACTION (TASK-72): a number in (0, 1]."""
+    raw = os.environ.get("CB_SOURCE_MAX_FAILED_FRACTION", "")
+    if not raw.strip():
+        return _DEFAULT_SOURCE_MAX_FAILED_FRACTION
+    try:
+        v = float(raw.strip())
+    except ValueError:
+        v = -1.0
+    if not 0 < v <= 1:
+        _env_warn("CB_SOURCE_MAX_FAILED_FRACTION", raw, "a number in (0, 1]",
+                  _DEFAULT_SOURCE_MAX_FAILED_FRACTION)
+        return _DEFAULT_SOURCE_MAX_FAILED_FRACTION
+    return v
+
+
+def _env_source_min_failed() -> int:
+    """CB_SOURCE_MIN_FAILED (TASK-72): an int >= 1."""
+    raw = os.environ.get("CB_SOURCE_MIN_FAILED", "")
+    if not raw.strip():
+        return _DEFAULT_SOURCE_MIN_FAILED
+    try:
+        n = int(raw.strip())
+    except ValueError:
+        n = 0
+    if n < 1:
+        _env_warn("CB_SOURCE_MIN_FAILED", raw, "an int >= 1", _DEFAULT_SOURCE_MIN_FAILED)
+        return _DEFAULT_SOURCE_MIN_FAILED
+    return n
 
 
 def _user_agent() -> str:
@@ -256,8 +291,10 @@ class Config:
     # failed) ends the run degraded (rc 3), even with new documents
     # (pipeline.judge_failure_share). Before, one new document hid any
     # number of failures (review 12-21 I5: 1 new + 40 failed = rc 0).
-    source_max_failed_fraction: float = 0.2
-    source_min_failed: int = 5
+    # Operator overrides: CB_SOURCE_MAX_FAILED_FRACTION / CB_SOURCE_MIN_FAILED
+    # (an invalid value warns once and the default applies).
+    source_max_failed_fraction: float = field(default_factory=_env_source_max_failed_fraction)
+    source_min_failed: int = field(default_factory=_env_source_min_failed)
     render_blocked_networks: tuple[str, ...] = (
         "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
         "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4",
