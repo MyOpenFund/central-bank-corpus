@@ -27,7 +27,8 @@ no machine-translated or model-generated text.
   `Config.bis_speech_text_selector`, `article div.text__component`, footnotes included; the
   site menu, about a third of the page, is left out), offline by a local Chrome print. Under the
   title comes the page's occasion line (`Config.bis_speech_occasion_selector`, `article span.fs-4`:
-  who spoke, in what role, where and on which day); a page without it is printed without it. A page
+  who spoke, in what role, where and on which day), then the row's date, labelled
+  `Published by BIS: YYYY-MM-DD`; a page without the occasion line is printed without it. A page
   without the speech text (fewer than `Config.bis_speech_min_words`, 100) or a failed print is a
   failed download, never a row holding the menu, and ends the run at rc `3` on the first one
   (a template change); after five nights such a URL is quarantined like any other, so only the

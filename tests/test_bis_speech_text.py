@@ -43,7 +43,8 @@ def test_menu_dropped_speech_and_footnotes_kept():
     # footnote text (inside the accordion) is kept
     assert "The views expressed here are my own" in doc
     assert "<h1>Michelle W Bowman: Supervisory modernisation</h1>" in doc
-    assert "2026-10-19" in doc
+    assert "<p>Published by BIS: 2026-10-19</p>" in doc
+    assert doc.count("2026-10-19") == 1       # never as a bare date
 
 
 def test_document_is_marked_and_locked_down():
@@ -180,7 +181,7 @@ def test_page_without_the_occasion_line_still_prints():
     assert _occasion(page) == ""
     doc = speech_text_document(page, title="T", occasion="", date_text="", selector=SEL,
                                min_words=100).decode()
-    assert "<h1>T</h1><p>w w" in doc          # no empty paragraph
+    assert "<h1>T</h1><p>w w" in doc          # no empty paragraph, no label without a date
 
 
 @pytest.mark.parametrize("line", [
