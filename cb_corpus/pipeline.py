@@ -675,6 +675,74 @@ def reindex_bis_from_disk(only_banks: Optional[set[str]] = None,
     return counts
 
 
+class _KnownUrlFilter:
+    """Keeps a RePEc record out of `save()` when its `document_url` is the
+    `document_url` of ANOTHER row (TASK-78).
+
+    The RePEc walk skips a paper only when its IDEAS page is known. A paper a
+    native adapter saved first comes back from RePEc under another spelling of
+    the same PDF URL (the ECB's `https://www.ecb.europa.eu//pub/...`): a new
+    doc_id (models.DocRecord.doc_id hashes the raw URL), a download, and, when
+    the bytes differ, a second row (wp3250, op389, wp3299). Known here means:
+    equal after normalize_url to a row's `document_url`, read once per run
+    from the manifests. `alt_urls` do not count: they are no identity (one
+    alternate can be shared by distinct papers, e.g. language versions or a
+    revision), so a record matching only an alternate goes to save() and its
+    content dedup decides, as before. A record whose own doc_id is indexed
+    also goes to save() (`skip:already-indexed`, as before).
+
+    A kept-out record is counted (`known_url` in the run report, one stderr
+    line per bank) and, outside a dry run, its IDEAS page is stamped on the
+    owner row's `alt_source_urls` (Storage.stamp_duplicates, as
+    duplicate-content stamping does, with a line in
+    `reports/duplicate_stamps.jsonl`), so the next night skips the paper at its
+    page. The URL spelling itself is never added to `alt_urls`: it normalizes to
+    the owner's own URL. An HTML-rendered owner is not stamped
+    (is_stampable_owner); a failed stamp is a warning: either way the record is
+    still kept out, never saved twice, and the walk goes on."""
+
+    def __init__(self, storage: Storage):
+        self.storage = storage
+        self.owner: dict[str, str] = {}
+        self.ids: set[str] = set()
+        for row in storage.iter_manifest():
+            did = row.get("doc_id")
+            if not did:
+                continue
+            self.ids.add(did)
+            u = row.get("document_url")
+            if isinstance(u, str) and u:
+                self.owner.setdefault(normalize_url(u), did)
+
+    def __call__(self, recs: Iterable[DocRecord], code: str, *, dry_run: bool,
+                 stats=None) -> Iterator[DocRecord]:
+        kept_out = stamped = 0
+        try:
+            for r in recs:
+                owner = self.owner.get(normalize_url(r.document_url or ""))
+                if owner is None or owner == r.doc_id or r.doc_id in self.ids:
+                    yield r
+                    continue
+                kept_out += 1
+                if stats is not None:
+                    stats.record_skip("known_url", r.document_url)
+                if dry_run:
+                    continue
+                try:
+                    _, _, persisted = self.storage.stamp_duplicates(
+                        [{"url": r.document_url, "source_url": r.source_url or "",
+                          "owner_doc_id": owner}], f"repec:{code}")
+                    stamped += owner in persisted
+                except Exception as exc:  # noqa: BLE001 - bookkeeping must not stop the walk
+                    print(f"[repec:{code}] WARNING: known-url stamp on {owner} failed: "
+                          f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        finally:
+            if kept_out:
+                print(f"[repec:{code}] known-url: {kept_out} (PDF URL already another row's; "
+                      f"not saved" + ("" if dry_run else f", {stamped} stamped on the owner")
+                      + ")", file=sys.stderr, flush=True)
+
+
 def run_repec(bank_codes: Optional[Iterable[str]] = None,
               dry_run: bool = True,
               config: Optional[Config] = None,
@@ -696,6 +764,7 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
     from .sources.repec import RePEcDiscovery, SERIES
     cfg, fetcher, storage = _make_storage(config)
     rep = RePEcDiscovery(fetcher)
+    known = _KnownUrlFilter(storage)
     codes = list(bank_codes) if bank_codes else list(SERIES.keys())
     results: dict[str, dict[str, int]] = {}
     for code in codes:
@@ -703,7 +772,7 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
             continue
         if report is not None:
             try:
-                counts = storage.save_many(
+                counts = storage.save_many(known(
                     rep.discover_bank(
                         code,
                         # Always skip by source_url: in RePEc the tested URL IS the
@@ -718,6 +787,7 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
                         # fetch failure is recorded as truncation, never a
                         # silent "last page reached" (see repec.py).
                         stats=report.source(code)),
+                    code, dry_run=dry_run, stats=report.source(code)),
                     dry_run=dry_run, label=f"repec:{code}")
             except Exception as exc:  # noqa: BLE001 — per-bank recoverable
                 report.source(code).record_fetch_error(
@@ -727,11 +797,12 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
             report.source(code).record_saved_counts(counts)
             judge_failure_share(f"repec:{code}", counts, cfg, report)
         else:
-            results[code] = storage.save_many(
+            results[code] = storage.save_many(known(
                 rep.discover_bank(
                     code,
                     skip_url=storage.is_known_source_url,
                     stop_on_known=incremental),
+                code, dry_run=dry_run),
                 dry_run=dry_run, label=f"repec:{code}")
     return results
 
