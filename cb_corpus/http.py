@@ -31,21 +31,55 @@ def host_matches(url: str, domain: str) -> bool:
 
 _BOMS = ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
 _XML_ENC_RE = re.compile(rb'^\s*<\?xml[^>]*\bencoding\s*=\s*["\']([A-Za-z0-9._-]+)["\']')
-_META_CHARSET_RE = re.compile(
-    rb'<meta[^>]+charset\s*=\s*["\']?\s*([A-Za-z0-9._-]+)', re.I)
+_META_TAG_RE = re.compile(rb'<meta\b[^>]*>', re.I)
+_ATTR_RE = re.compile(rb'([A-Za-z][A-Za-z0-9_-]*)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)')
+_CHARSET_IN_CONTENT_RE = re.compile(rb'charset\s*=\s*["\']?([A-Za-z0-9._-]+)', re.I)
+_HIGH_BYTES = bytes(range(128, 256))
+#: Declared names decoded the way browsers do (WHATWG Encoding): a page that
+#: says Latin-1 is read as cp1252, Shift_JIS as cp932, GB2312 as GB18030...
+_ALIASES = {
+    "iso-8859-1": "cp1252", "latin-1": "cp1252", "latin1": "cp1252", "us-ascii": "cp1252",
+    "ascii": "cp1252", "shift_jis": "cp932", "shift-jis": "cp932", "sjis": "cp932",
+    "x-sjis": "cp932", "ms_kanji": "cp932", "gb2312": "gb18030", "gbk": "gb18030",
+    "x-gbk": "gb18030", "euc-kr": "cp949", "x-euc-jp": "euc_jp", "windows-874": "cp874",
+    "iso-8859-8-i": "iso8859_8", "iso-8859-9": "cp1254", "tis-620": "cp874",
+}
+
+
+def _codec(name: bytes) -> Optional[str]:
+    """Python codec for a declared encoding name, browser-style; None when
+    unknown, or for UTF-16/32 (a declaration without a BOM is not trusted:
+    the bytes in hand were not decodable as one already)."""
+    try:
+        label = name.decode("ascii").strip().lower()
+    except UnicodeDecodeError:
+        return None
+    label = _ALIASES.get(label, label)
+    try:
+        codec = codecs.lookup(label).name
+    except LookupError:
+        return None
+    return None if codec.startswith(("utf-16", "utf-32")) else codec
 
 
 def _declared(body: bytes) -> Optional[str]:
-    """The encoding a page declares in its first 4 KiB (XML declaration or
-    HTML <meta charset> / http-equiv), if Python knows it."""
+    """The encoding a page declares in its first 4 KiB: an XML declaration,
+    a `<meta charset>` attribute, or a `<meta http-equiv="Content-Type"
+    content="...; charset=...">` (only those: a `charset=` inside any other
+    attribute, e.g. a description, is not a declaration)."""
     head = body[:4096]
-    m = _XML_ENC_RE.match(head) or _META_CHARSET_RE.search(head)
-    if not m:
-        return None
-    try:
-        return codecs.lookup(m.group(1).decode("ascii")).name
-    except (LookupError, UnicodeDecodeError):
-        return None
+    m = _XML_ENC_RE.match(head)
+    if m:
+        return _codec(m.group(1))
+    for tag in _META_TAG_RE.findall(head):
+        attrs = {k.lower(): v.strip(b"\"'") for k, v in _ATTR_RE.findall(tag)}
+        if b"charset" in attrs:
+            return _codec(attrs[b"charset"])
+        if attrs.get(b"http-equiv", b"").lower() == b"content-type":
+            c = _CHARSET_IN_CONTENT_RE.search(attrs.get(b"content", b""))
+            if c:
+                return _codec(c.group(1))
+    return None
 
 
 def decode_text(body: bytes) -> str:
@@ -53,32 +87,26 @@ def decode_text(body: bytes) -> str:
     whatever the page was, so a Latin-1 page read "Z\ufffdrich").
 
     In order: a BOM; strict UTF-8 (valid UTF-8 wins over a stale meta tag);
-    the page's own declaration (XML `encoding=`, HTML `<meta charset>`),
-    when the bytes decode with it (e.g. Shift_JIS); then
-    cp1252 (a superset of Latin-1) when most non-ASCII bytes are not valid
-    UTF-8 -- a UTF-8 page with a few stray bytes stays UTF-8, with
-    U+FFFD for those bytes only."""
+    mostly UTF-8 (U+FFFD for at most a quarter of the non-ASCII bytes: a UTF-8
+    page with a few stray bytes stays UTF-8, U+FFFD for those bytes only);
+    the page's own declaration (XML `encoding=`, `<meta charset>`,
+    http-equiv Content-Type), read the browser way (Latin-1 as cp1252,
+    Shift_JIS as cp932, ...); then cp1252."""
     for bom, codec in _BOMS:
         if body.startswith(bom):
             return body[len(bom):].decode(codec, errors="replace")
     try:
-        # First: bytes that are valid UTF-8 are UTF-8, whatever a stale meta
-        # tag says (a Latin-1 page with accents is almost never valid UTF-8).
         return body.decode("utf-8")
     except UnicodeDecodeError:
         pass
+    as_utf8 = body.decode("utf-8", errors="replace")
+    high = len(body) - len(body.translate(None, _HIGH_BYTES))
+    if as_utf8.count("\ufffd") * 4 <= high:
+        return as_utf8
     declared = _declared(body)
     if declared and declared != "utf-8":
-        try:
-            return body.decode(declared)
-        except UnicodeDecodeError:
-            pass
-    as_utf8 = body.decode("utf-8", errors="replace")
-    bad = as_utf8.count("\ufffd")
-    high = sum(1 for b in body if b >= 0x80)
-    if bad * 2 > high:
-        return body.decode("cp1252", errors="replace")
-    return as_utf8
+        return body.decode(declared, errors="replace")
+    return body.decode("cp1252", errors="replace")
 
 
 def http_status(exc: BaseException | None) -> int | None:

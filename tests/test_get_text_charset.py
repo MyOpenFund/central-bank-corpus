@@ -72,3 +72,44 @@ def test_valid_utf8_wins_over_a_stale_latin1_meta():
 def test_a_declared_multibyte_charset():
     body = '<meta charset="shift_jis"><p>日本銀行</p>'.encode("shift_jis")
     assert "日本銀行" in decode_text(body)
+
+
+def test_stale_latin1_meta_on_a_utf8_page_with_a_stray_byte_stays_utf8():
+    body = ('<meta charset="iso-8859-1"><p>' + "Zürich – " * 10 + "</p>").encode() + b"\xff"
+    text = decode_text(body)
+    assert text.count("Zürich") == 10 and "Ã" not in text
+
+
+def test_iso_8859_1_is_read_as_cp1252_like_browsers():
+    body = b'<meta charset="iso-8859-1"><p>\x93Z\xfcrich\x94</p>'
+    assert "\u201cZürich\u201d" in decode_text(body)
+
+
+def test_shift_jis_with_cp932_characters():
+    body = '<meta charset="Shift_JIS"><p>日本銀行 ① ㈱</p>'.encode("cp932")
+    assert "日本銀行 ① ㈱" in decode_text(body)
+
+
+@pytest.mark.parametrize("label,codec,text", [("x-sjis", "cp932", "日本銀行"),
+                                              ("gb2312", "gb18030", "中国人民银行 镕"),
+                                              ("euc-kr", "cp949", "한국은행")])
+def test_browser_aliases(label, codec, text):
+    body = f'<meta charset="{label}"><p>{text}</p>'.encode(codec)
+    assert text in decode_text(body)
+
+
+def test_charset_inside_a_description_is_not_a_declaration():
+    body = (b'<meta name="description" content="about charset=koi8-r">'
+            b'<p>Banque de France \xe9t\xe9</p>')
+    assert "Banque de France été" in decode_text(body)
+
+
+def test_utf16_xml_declaration_without_bom_is_ignored():
+    body = b'<?xml version="1.0" encoding="UTF-16"?><loc>Z\xfcrich</loc>'
+    assert "Zürich" in decode_text(body)
+
+
+def test_http_equiv_with_content_first():
+    body = (b'<meta content="text/html; charset=windows-1252" http-equiv="Content-Type">'
+            b'<p>\x93Z\xfcrich\x94</p>')
+    assert "\u201cZürich\u201d" in decode_text(body)
