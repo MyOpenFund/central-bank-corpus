@@ -675,6 +675,64 @@ def reindex_bis_from_disk(only_banks: Optional[set[str]] = None,
     return counts
 
 
+class _KnownUrlFilter:
+    """Keeps a RePEc record out of `save()` when its `document_url` already
+    belongs to ANOTHER row (TASK-78).
+
+    The RePEc walk skips a paper only when its IDEAS page is known. A paper a
+    native adapter saved first comes back from RePEc under another spelling of
+    the same PDF URL (the ECB's `https://www.ecb.europa.eu//pub/...`): a new
+    doc_id (models.DocRecord.doc_id hashes the raw URL), a download, and, when
+    the bytes differ, a second row (wp3250, op389, wp3299). Known here means:
+    equal after normalize_url to a row's `document_url` or one of its
+    `alt_urls`, the same rule as Storage.is_known_url, read once per run from
+    the manifests. A record whose own doc_id is indexed still goes to save()
+    (`skip:already-indexed`, as before).
+
+    A kept-out record is counted (`known_url` in the run report, one stderr
+    line per bank) and, outside a dry run, stamped on the owner row as
+    duplicate-content stamping does (Storage.stamp_duplicates: the URL
+    spelling into `alt_urls`, the IDEAS page into `alt_source_urls`, a line in
+    `reports/duplicate_stamps.jsonl`), so the next night skips the paper at its
+    page. An HTML-rendered owner is not stamped (is_stampable_owner): the paper
+    is kept out again each night, never saved twice."""
+
+    def __init__(self, storage: Storage):
+        self.storage = storage
+        self.owner: dict[str, str] = {}
+        self.ids: set[str] = set()
+        for row in storage.iter_manifest():
+            did = row.get("doc_id")
+            if not did:
+                continue
+            self.ids.add(did)
+            for u in [row.get("document_url"), *(row.get("alt_urls") or [])]:
+                if isinstance(u, str) and u:
+                    self.owner.setdefault(normalize_url(u), did)
+
+    def __call__(self, recs: Iterable[DocRecord], code: str, *, dry_run: bool,
+                 stats=None) -> Iterator[DocRecord]:
+        kept_out = 0
+        try:
+            for r in recs:
+                owner = self.owner.get(normalize_url(r.document_url or ""))
+                if owner is None or owner == r.doc_id or r.doc_id in self.ids:
+                    yield r
+                    continue
+                kept_out += 1
+                if stats is not None:
+                    stats.record_skip("known_url", r.document_url)
+                if not dry_run:
+                    self.storage.stamp_duplicates(
+                        [{"url": r.document_url, "source_url": r.source_url or "",
+                          "owner_doc_id": owner}], f"repec:{code}")
+        finally:
+            if kept_out:
+                print(f"[repec:{code}] known-url: {kept_out} (PDF URL already owned by "
+                      f"another row; not saved{'' if dry_run else ', stamped on the owner'})",
+                      file=sys.stderr, flush=True)
+
+
 def run_repec(bank_codes: Optional[Iterable[str]] = None,
               dry_run: bool = True,
               config: Optional[Config] = None,
@@ -696,6 +754,7 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
     from .sources.repec import RePEcDiscovery, SERIES
     cfg, fetcher, storage = _make_storage(config)
     rep = RePEcDiscovery(fetcher)
+    known = _KnownUrlFilter(storage)
     codes = list(bank_codes) if bank_codes else list(SERIES.keys())
     results: dict[str, dict[str, int]] = {}
     for code in codes:
@@ -703,7 +762,7 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
             continue
         if report is not None:
             try:
-                counts = storage.save_many(
+                counts = storage.save_many(known(
                     rep.discover_bank(
                         code,
                         # Always skip by source_url: in RePEc the tested URL IS the
@@ -718,6 +777,7 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
                         # fetch failure is recorded as truncation, never a
                         # silent "last page reached" (see repec.py).
                         stats=report.source(code)),
+                    code, dry_run=dry_run, stats=report.source(code)),
                     dry_run=dry_run, label=f"repec:{code}")
             except Exception as exc:  # noqa: BLE001 — per-bank recoverable
                 report.source(code).record_fetch_error(
@@ -727,11 +787,12 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
             report.source(code).record_saved_counts(counts)
             judge_failure_share(f"repec:{code}", counts, cfg, report)
         else:
-            results[code] = storage.save_many(
+            results[code] = storage.save_many(known(
                 rep.discover_bank(
                     code,
                     skip_url=storage.is_known_source_url,
                     stop_on_known=incremental),
+                code, dry_run=dry_run),
                 dry_run=dry_run, label=f"repec:{code}")
     return results
 

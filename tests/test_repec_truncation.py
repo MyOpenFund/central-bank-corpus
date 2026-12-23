@@ -647,6 +647,9 @@ class _OneUnknownStorage:
         self.unknown = unknown
         self.saved = []
 
+    def iter_manifest(self):
+        return iter(())                   # no row: run_repec's known-URL filter passes all
+
     def is_known_source_url(self, url):
         return url != self.unknown
 
