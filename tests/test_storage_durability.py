@@ -91,14 +91,48 @@ def _fsync_calls(monkeypatch):
     return calls
 
 
-def test_an_append_is_fsynced(tmp_path, monkeypatch):
+def test_an_append_is_fsynced_on_the_manifest_itself(tmp_path, monkeypatch):
     st = _storage(tmp_path)
-    calls = _fsync_calls(monkeypatch)
-    st._append(_rec(1))
-    assert calls
+    st._append(_rec(1))                              # the file exists now
+    synced = []
+    real = os.fsync
+
+    def spy(fd):
+        synced.append(os.fstat(fd).st_ino)
+        return real(fd)
+    monkeypatch.setattr(storage_mod.os, "fsync", spy)
+    st._append(_rec(2))
+    assert _manifest(tmp_path).stat().st_ino in synced
 
 
-@pytest.mark.parametrize("rewrite", ["apply_row_updates", "merge_rows_locked"])
+def test_a_whitespace_tail_is_not_a_fragment(tmp_path):
+    st = _storage(tmp_path)
+    assert st.save(_rec(1)) == "saved"
+    path = _manifest(tmp_path)
+    with path.open("ab") as fh:
+        fh.write(b"   ")
+    assert st.save(_rec(2)) == "saved"
+    assert not list(path.parent.glob("aa.jsonl.torn*"))
+    assert [r["title"] for r in iter_manifest_rows(st.cfg, "aa")] == ["paper 1", "paper 2"]
+
+
+def test_the_fragment_is_on_disk_before_the_cut(tmp_path, monkeypatch):
+    st = _storage(tmp_path)
+    assert st.save(_rec(1)) == "saved"
+    path = _manifest(tmp_path)
+    with path.open("ab") as fh:
+        fh.write(b'{"doc_id": "torn')
+    order = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(storage_mod.os, "fsync",
+                        lambda fd: (order.append(os.fstat(fd).st_ino), real_fsync(fd))[1])
+    st._append(_rec(2))
+    (torn,) = list(path.parent.glob("aa.jsonl.torn*"))
+    assert order[0] == torn.stat().st_ino            # the fragment first, then the manifest
+
+
+@pytest.mark.parametrize("rewrite", ["apply_row_updates", "merge_rows_locked",
+                                     "remove_rows_locked", "write_per_bank_unlocked"])
 def test_rewrites_fsync_before_the_replace(tmp_path, monkeypatch, rewrite):
     st = _storage(tmp_path)
     rec = _rec(1)
@@ -111,14 +145,21 @@ def test_rewrites_fsync_before_the_replace(tmp_path, monkeypatch, rewrite):
                         lambda a, b: (order.append("replace"), real_replace(a, b))[1])
     if rewrite == "apply_row_updates":
         apply_row_updates(st.cfg, {row["doc_id"]: dict(row, title="new")})
-    else:
+    elif rewrite == "merge_rows_locked":
         def merge(r):
             r["title"] = "new"
             return True
         merge_rows_locked(st.cfg, {"aa": {row["doc_id"]: merge}})
+    elif rewrite == "remove_rows_locked":
+        st.save(_rec(2))
+        order.clear()
+        storage_mod.remove_rows_locked(st.cfg, {"aa": {row["doc_id"]}})
+    else:
+        storage_mod._write_per_bank_unlocked(st.cfg, [dict(row, title="new")])
     assert "replace" in order and "fsync" in order[:order.index("replace")]
-    (row,) = list(iter_manifest_rows(st.cfg, "aa"))
-    assert row["title"] == "new"
+    if rewrite != "remove_rows_locked":
+        (row,) = list(iter_manifest_rows(st.cfg, "aa"))
+        assert row["title"] == "new"
 
 
 def test_a_failed_append_leaves_no_row_in_the_dedup_index(tmp_path, monkeypatch):
@@ -133,3 +174,18 @@ def test_a_failed_append_leaves_no_row_in_the_dedup_index(tmp_path, monkeypatch)
     assert rec.doc_id not in st._ids
     monkeypatch.undo()
     assert st.save(_rec(1)) == "saved"               # a retry in the same run saves it
+
+
+def test_reindex_indexes_only_after_the_append(tmp_path, monkeypatch):
+    st = _storage(tmp_path)
+    f = tmp_path / "raw" / "aa" / "D1" / "2026" / "x.pdf"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(pdf_body(b"%PDF-1.4 on disk"))
+    rec = _rec(1)
+
+    def full_disk(r):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(st, "_append", full_disk)
+    with pytest.raises(OSError):
+        st.reindex(rec, f)
+    assert rec.doc_id not in st._ids

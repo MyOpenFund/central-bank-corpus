@@ -92,8 +92,14 @@ def _fsync_and_replace(tmp: Path, path: Path) -> None:
     with tmp.open("rb") as fh:
         os.fsync(fh.fileno())
     os.replace(tmp, path)
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    """fsync a directory so a rename or a new file in it survives a crash;
+    best effort (some filesystems refuse it)."""
     try:
-        dfd = os.open(path.parent, os.O_RDONLY)
+        dfd = os.open(directory, os.O_RDONLY)
     except OSError:
         return
     try:
@@ -116,7 +122,10 @@ def _save_torn(manifest: Path, fragment: bytes) -> Path:
         digest = hashlib.sha256(fragment).hexdigest()[:12]
         target = manifest.with_name(f"{manifest.name}.torn.{digest}")
     if not (target.exists() and target.read_bytes() == fragment):
-        target.write_bytes(fragment)
+        with target.open("wb") as fh:          # on disk before the caller truncates
+            fh.write(fragment)
+            fh.flush()
+            os.fsync(fh.fileno())
     return target
 
 
@@ -344,11 +353,14 @@ def _end_with_newline(path: Path) -> None:
         data = fh.read()
         cut = data.rfind(b"\n") + 1
         tail = data[cut:]
-        try:
-            _parse_row(tail.strip())
-            complete = True
-        except Exception:  # noqa: BLE001 - any parse failure: a fragment
-            complete = False
+        if not tail.strip():
+            complete = True          # only whitespace after the last row
+        else:
+            try:
+                _parse_row(tail.strip())
+                complete = True
+            except MALFORMED:
+                complete = False
         if complete:
             fh.seek(0, os.SEEK_END)
             fh.write(b"\n")
@@ -935,10 +947,13 @@ class Storage:
         # data file itself would be unsound — os.replace swaps its inode.
         with _locked(path):
             _end_with_newline(path)
+            created = not path.exists()
             with path.open("a") as fh:
                 fh.write(line + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
+            if created:
+                _fsync_dir(path.parent)      # a new bank's file must survive too
 
     def rewrite_manifest(self, updates: Mapping[str, dict]) -> int:
         """Apply keyed row updates under the per-bank sidecar lock (see
