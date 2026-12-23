@@ -83,6 +83,16 @@ def _temps_moved_note(summary) -> str:
     return f" ({summary.temps_moved} moved{failed})"
 
 
+def _degraded(counts, *failure_keys: str) -> int:
+    """Exit code of a maintenance command (TASK-86): 3 (degraded, as in the
+    run-report doctrine) when any of `failure_keys` counts an operation that
+    failed (a render, a move, a hash, a save, a crashed bank, a failed
+    sitemap), else 0. Known leftovers of the data are findings, not
+    failures: orphans found, rows unmatched, a URL the render guard refuses,
+    a speech page without its text, an unresolved plan row."""
+    return 3 if any((counts or {}).get(k, 0) for k in failure_keys) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """The CLI. A stored row or entry in a form this code no longer reads
     (models.ContractRowError: a manifest row outside the documents contract;
@@ -466,7 +476,8 @@ def _main(argv: list[str] | None) -> int:
                 dry_run=not args.write, min_year=mn, max_year=mx,
             )
         print(f"reindex-from-disk ({args.source}):", counts)
-        return 0
+        return _degraded(counts, "bad-content", "failed_banks", "discovery_errors",
+                         "failed_years")
 
     if args.cmd == "report":
         rows = build_matrix(args.years, bank_codes=banks)
@@ -479,7 +490,7 @@ def _main(argv: list[str] | None) -> int:
     if args.cmd == "convert-html":
         counts = convert_existing(dry_run=args.dry_run)
         print("convert-html:", counts)
-        return 0
+        return _degraded(counts, "error")
 
     if args.cmd == "bis-speech-text":
         from . import bis_speech_text_migrate as bst_mod
@@ -490,7 +501,7 @@ def _main(argv: list[str] | None) -> int:
     if args.cmd == "retry-html":
         counts = retry_failed()
         print("retry-html:", counts)
-        return 0
+        return _degraded(counts, "still-fail")
 
     if args.cmd == "wp-migrate":
         from .wp_migrate import run_wp_migrate
@@ -591,7 +602,7 @@ def _main(argv: list[str] | None) -> int:
         print(f"replace-artifact{' (dry-run)' if summary.dry_run else ''}: "
               f"{len(summary.rows)} plan rows {summary.counts} -> {summary.csv_path}",
               file=sys.stderr)
-        return 0
+        return _degraded(summary.counts, "error")
 
     if args.cmd == "sweep-orphans":
         import json as _json
@@ -616,7 +627,7 @@ def _main(argv: list[str] | None) -> int:
               f"{f', {summary.hash_failed} hash failure(s)' if summary.hash_failed else ''}"
               f"{f', {summary.temps_stale} stale temp(s)' if summary.temps_stale else ''}"
               f"{_temps_moved_note(summary)}")
-        return 0
+        return _degraded(asdict(summary), "move_failed", "hash_failed", "temps_move_failed")
 
     if args.cmd == "cadence-watch":
         from .cadence import run_cadence_watch
@@ -656,7 +667,7 @@ def _main(argv: list[str] | None) -> int:
                                         seed_quarantine=args.seed_quarantine or None)
         for code, counts in results.items():
             print(f"{code}: {counts}")
-        return 0
+        return max((_degraded(c, "error") for c in results.values()), default=0)
     return 1
 
 

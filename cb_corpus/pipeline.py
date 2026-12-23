@@ -503,7 +503,7 @@ def reindex_native_from_disk(bank_codes: Optional[Iterable[str]] = None,
     )
     n0 = len(missing)
     counts = {"missing_on_disk": n0, "matched": 0, "reindexed": 0,
-              "skip": 0, "unmatched": 0}
+              "skip": 0, "unmatched": 0, "failed_banks": 0, "discovery_errors": 0}
     if not n0:
         print("reindex(native): no unindexed docs on disk for this scope",
               file=sys.stderr, flush=True)
@@ -523,10 +523,13 @@ def reindex_native_from_disk(bank_codes: Optional[Iterable[str]] = None,
             except Exception as exc:  # noqa: BLE001 — one bad bank never aborts the run
                 print(f"  {code}: discovery failed: {type(exc).__name__}: {exc}",
                       file=sys.stderr, flush=True)
+                counts["failed_banks"] += 1       # counted: the command exits 3
                 continue
             for k, v in c.items():
                 counts[k] = counts.get(k, 0) + v
-            disc_errors.extend(getattr(adapter, "errors", []))
+            errs = getattr(adapter, "errors", [])
+            counts["discovery_errors"] += len(errs)
+            disc_errors.extend(errs)
     finally:
         # Duplicate-content files: remember their URL on the owning row (B1).
         storage.flush_duplicate_stamps("reindex(native)", dry_run=dry_run, safe=True)
@@ -632,7 +635,10 @@ def reindex_bis_from_disk(only_banks: Optional[set[str]] = None,
                 continue  # year not covered by BIS sitemaps (e.g. pre-1996)
             try:
                 metas = bis.speeches_for_year(year, url)
-            except Exception:  # noqa: BLE001 — one bad year never aborts the run
+            except Exception as exc:  # noqa: BLE001 — one bad year never aborts the run
+                print(f"  {year}: yearly sitemap failed: {type(exc).__name__}: {exc}",
+                      file=sys.stderr, flush=True)
+                counts["failed_years"] = counts.get("failed_years", 0) + 1   # exit 3
                 continue
             for meta in metas:
                 if not bucket:

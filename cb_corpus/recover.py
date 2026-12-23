@@ -653,7 +653,10 @@ def _run_candidates_pass(cfg: Config, storage: Storage, fetcher: Fetcher,
                     summary = results.setdefault(bank, {a: 0 for a in _ACTIONS})
                     summary[status] = summary.get(status, 0) + 1
                     action = status
-                # status == "error": action stays "recoverable" (audited above).
+                elif status == "error":
+                    # Action stays "recoverable" (audited above); counted so
+                    # the command exits 3 (TASK-86).
+                    _bump(bank, "error")
 
             csv_rows.append({"bank": bank, "document_url": dead_url, "action": action,
                              "snapshot_ts": "", "title": title,
@@ -856,6 +859,9 @@ def run_recover_downloads(bank_codes: Optional[Iterable[str]] = None,
                         # even if unanticipated.
                         summary[status] = summary.get(status, 0) + 1
                         action = status
+                    elif status == "error":
+                        # Still recoverable next pass; counted (TASK-86).
+                        summary["error"] = summary.get("error", 0) + 1
 
             csv_rows.append({"bank": bank, "document_url": document_url, "action": action,
                              "snapshot_ts": ts, "title": title,

@@ -418,6 +418,7 @@ def test_download_all_candidates_fail_stays_recoverable_and_reaudits(tmp_path):
                                     fetcher=fetcher, csv_path=str(tmp_path / "r.csv"))
     assert results["fr"]["recoverable"] == 1
     assert results["fr"]["recovered"] == 0
+    assert results["fr"]["error"] == 1      # counted: the command exits 3 (TASK-86)
     rows = list(iter_manifest_rows(cfg, "fr"))
     assert rows == []   # nothing saved to the manifest
     csv_rows = _csv_rows(tmp_path / "r.csv")
