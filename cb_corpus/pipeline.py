@@ -503,7 +503,7 @@ def reindex_native_from_disk(bank_codes: Optional[Iterable[str]] = None,
     )
     n0 = len(missing)
     counts = {"missing_on_disk": n0, "matched": 0, "reindexed": 0,
-              "skip": 0, "unmatched": 0}
+              "skip": 0, "unmatched": 0, "failed_banks": 0, "discovery_errors": 0}
     if not n0:
         print("reindex(native): no unindexed docs on disk for this scope",
               file=sys.stderr, flush=True)
@@ -523,10 +523,13 @@ def reindex_native_from_disk(bank_codes: Optional[Iterable[str]] = None,
             except Exception as exc:  # noqa: BLE001 — one bad bank never aborts the run
                 print(f"  {code}: discovery failed: {type(exc).__name__}: {exc}",
                       file=sys.stderr, flush=True)
+                counts["failed_banks"] += 1       # counted: the command exits 3
                 continue
             for k, v in c.items():
                 counts[k] = counts.get(k, 0) + v
-            disc_errors.extend(getattr(adapter, "errors", []))
+            errs = getattr(adapter, "errors", [])
+            counts["discovery_errors"] += len(errs)
+            disc_errors.extend(errs)
     finally:
         # Duplicate-content files: remember their URL on the owning row (B1).
         storage.flush_duplicate_stamps("reindex(native)", dry_run=dry_run, safe=True)
@@ -724,8 +727,15 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
                     f"adapter crashed: {exc}", truncated=True)
                 continue
             results[code] = counts
-            report.source(code).record_saved_counts(counts)
-            judge_failure_share(f"repec:{code}", counts, cfg, report)
+            src = report.source(code)
+            src.record_saved_counts(counts)
+            # A paper page that could not be fetched (403, network; not a
+            # 404/410, which is `paper_gone`) is a failure too (12-21 I5):
+            # it counts in the share, with this run's own tally.
+            judged = dict(counts)
+            page_failed = src.skipped.get("paper_fetch_failed", 0)
+            judged["error"] = judged.get("error", 0) + page_failed
+            judge_failure_share(f"repec:{code}", judged, cfg, report)
         else:
             results[code] = storage.save_many(
                 rep.discover_bank(

@@ -219,7 +219,13 @@ in the run-report also carries `skipped` (reason → count) and `skip_samples`
 (reason → up to 5 samples) for the RePEc paper pages a walk passes over:
 `paper_gone` (HTTP 404/410), `paper_fetch_failed` (any other fetch failure) and
 `paper_no_pdf` (no PDF link on the page). They are counted for visibility and
-never affect the exit code. The NAS
+never affect the exit code. The maintenance commands follow the same rule (TASK-86): `reindex-from-disk`,
+`convert-html`, `retry-html`, `sweep-orphans`, `replace-artifact` and `recover-downloads`
+exit `3` when something they handled was left undone (a row that failed, was refused or
+kept no text, a bank whose discovery crashed, a discovery error, a move or hash that failed,
+an unresolved plan row), and `0` otherwise; a finding (orphans found, rows unmatched) is not
+a failure. A RePEc paper page that could not be fetched (not a 404/410) counts as a failure in
+the share rule. The NAS
 wrapper pushes an ntfy notification on non-zero exits when `NTFY_URL` is set
 (absent = no-op).
 
