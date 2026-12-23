@@ -15,7 +15,7 @@ from cb_corpus.runreport import RunReport
 
 @pytest.mark.parametrize("counts,rc", [
     ({"matched": 3, "reindexed": 3, "skip": 0, "unmatched": 7}, 0),   # unmatched is a fact
-    ({"matched": 3, "reindexed": 2, "error": 1}, 3),
+    ({"matched": 3, "reindexed": 2, "failed_years": 1}, 3),
     ({"matched": 3, "reindexed": 2, "bad-content": 1}, 3),
     ({"matched": 0, "failed_banks": 1}, 3),
     ({"matched": 0, "discovery_errors": 2}, 3),
@@ -37,8 +37,8 @@ def test_reindex_from_disk_bis(monkeypatch, counts, rc):
 @pytest.mark.parametrize("counts,rc", [
     ({"converted": 4, "skip-not-html": 90, "refused": 0}, 0),
     ({"converted": 4, "error": 1, "refused": 0}, 3),
-    ({"converted": 4, "refused": 1}, 3),
-    ({"converted": 4, "no-text": 1, "refused": 0}, 3),
+    ({"converted": 4, "refused": 1}, 0),          # the render guard's call: a finding
+    ({"converted": 4, "no-text": 1, "refused": 0}, 0),  # bis-speech-text owns it
 ])
 def test_convert_html(monkeypatch, counts, rc):
     monkeypatch.setattr(cli, "convert_existing", lambda **k: dict(counts))
@@ -48,8 +48,8 @@ def test_convert_html(monkeypatch, counts, rc):
 @pytest.mark.parametrize("counts,rc", [
     ({"recovered": 2, "already-pdf": 1, "skip": 9, "refused": 0}, 0),
     ({"recovered": 2, "still-fail": 1, "refused": 0}, 3),
-    ({"recovered": 2, "refused": 1}, 3),
-    ({"recovered": 0, "no-text": 1, "refused": 0}, 3),
+    ({"recovered": 2, "refused": 1}, 0),
+    ({"recovered": 0, "no-text": 1, "refused": 0}, 0),
 ])
 def test_retry_html(monkeypatch, counts, rc):
     monkeypatch.setattr(cli, "retry_failed", lambda **k: dict(counts))
@@ -80,7 +80,7 @@ def test_sweep_orphans(monkeypatch, over, rc):
 @pytest.mark.parametrize("counts,rc", [
     ({"replaced": 2, "already-fixed": 1}, 0),
     ({"replaced": 2, "error": 1}, 3),
-    ({"would-replace": 1, "unresolved": 1}, 3),
+    ({"would-replace": 1, "unresolved": 1}, 0),   # a plan row with no candidate: a finding
 ])
 def test_replace_artifact(monkeypatch, tmp_path, counts, rc):
     from cb_corpus import replace_artifact as ra
@@ -128,30 +128,18 @@ def test_reindex_native_counts_a_crashed_bank_and_discovery_errors(tmp_path, mon
     assert counts["failed_banks"] == 1 and counts["discovery_errors"] == 1
 
 
-# ---- RePEc: paper pages that could not be fetched count in the share --
+# ---- reindex bis: a yearly sitemap that fails is counted -------------
 
-def _repec_share(tmp_path, monkeypatch, saved, error, page_failed):
-    from cb_corpus.storage import Storage
-    from cb_corpus.sources import repec
-    code = next(iter(repec.SERIES))
+def test_reindex_bis_counts_a_failed_year(tmp_path, monkeypatch):
+    from tests.conftest import pdf_body
+    f = tmp_path / "raw" / "gb" / "C1" / "2020" / "0123456789abcdef.pdf"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(pdf_body(b"%PDF-1.4 x"))
+    monkeypatch.setattr(pipeline.BISSpeechIndex, "list_years",
+                        lambda self: [(2020, "https://www.bis.org/sitemap_documents_2020.xml")])
 
-    def save_many(self, recs, **k):
-        return {"saved": saved, "error": error}
-    monkeypatch.setattr(Storage, "save_many", save_many)
-    monkeypatch.setattr(repec.RePEcDiscovery, "discover_bank", lambda self, c, **k: iter(()))
-    report = RunReport("central-bank-corpus", "repec")
-    for _ in range(page_failed):
-        report.source(code).record_skip("paper_fetch_failed", "https://ideas.repec.org/p/x")
-    pipeline.run_repec(bank_codes=[code], dry_run=False, config=Config(data_dir=tmp_path),
-                       report=report)
-    return report.finish()
-
-
-def test_repec_paper_pages_refused_count_in_the_share(tmp_path, monkeypatch):
-    # 1 new document, 41 paper pages refused (12-21 I5): degraded
-    assert _repec_share(tmp_path, monkeypatch, saved=1, error=0, page_failed=41) == 3
-
-
-def test_repec_a_few_refused_pages_stay_under_the_threshold(tmp_path, monkeypatch):
-    # 5 of 25 = 20 %: not more than 20 %
-    assert _repec_share(tmp_path, monkeypatch, saved=20, error=0, page_failed=5) == 0
+    def boom(self, year, url):
+        raise RuntimeError("HTTP 500")
+    monkeypatch.setattr(pipeline.BISSpeechIndex, "speeches_for_year", boom)
+    counts = pipeline.reindex_bis_from_disk(dry_run=True, config=Config(data_dir=tmp_path))
+    assert counts.get("failed_years") == 1

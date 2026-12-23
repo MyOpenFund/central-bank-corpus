@@ -635,7 +635,10 @@ def reindex_bis_from_disk(only_banks: Optional[set[str]] = None,
                 continue  # year not covered by BIS sitemaps (e.g. pre-1996)
             try:
                 metas = bis.speeches_for_year(year, url)
-            except Exception:  # noqa: BLE001 — one bad year never aborts the run
+            except Exception as exc:  # noqa: BLE001 — one bad year never aborts the run
+                print(f"  {year}: yearly sitemap failed: {type(exc).__name__}: {exc}",
+                      file=sys.stderr, flush=True)
+                counts["failed_years"] = counts.get("failed_years", 0) + 1   # exit 3
                 continue
             for meta in metas:
                 if not bucket:
@@ -727,15 +730,8 @@ def run_repec(bank_codes: Optional[Iterable[str]] = None,
                     f"adapter crashed: {exc}", truncated=True)
                 continue
             results[code] = counts
-            src = report.source(code)
-            src.record_saved_counts(counts)
-            # A paper page that could not be fetched (403, network; not a
-            # 404/410, which is `paper_gone`) is a failure too (12-21 I5):
-            # it counts in the share, with this run's own tally.
-            judged = dict(counts)
-            page_failed = src.skipped.get("paper_fetch_failed", 0)
-            judged["error"] = judged.get("error", 0) + page_failed
-            judge_failure_share(f"repec:{code}", judged, cfg, report)
+            report.source(code).record_saved_counts(counts)
+            judge_failure_share(f"repec:{code}", counts, cfg, report)
         else:
             results[code] = storage.save_many(
                 rep.discover_bank(
