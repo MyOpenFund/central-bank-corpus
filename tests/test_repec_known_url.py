@@ -4,10 +4,9 @@ The nightly `repec` job skipped a paper only when its IDEAS page was known.
 A paper the ECB adapter had already saved natively came back from RePEc under
 a different spelling of the same PDF URL (`https://www.ecb.europa.eu//pub/...`):
 a new doc_id, a download, and, when the bytes differed, a second row (wp3250,
-op389, wp3299). Now a RePEc record whose `document_url` is known under another
-row is not saved; its IDEAS page and URL spelling are stamped on that row (a
-spelling equal after normalization to one the row has is not added), as
-duplicate-content stamping does, so the next night skips it at the page.
+op389, wp3299). Now a RePEc record whose `document_url` is, normalized, the
+`document_url` of another row is not saved; its IDEAS page is stamped on that
+row, as duplicate-content stamping does, so the next night skips it at the page.
 """
 from __future__ import annotations
 
@@ -101,15 +100,50 @@ def test_a_slash_variant_of_a_native_paper_is_stamped_not_saved(tmp_path, repec,
     assert counts["ecb"].get("saved", 0) == 0
 
 
-def test_an_alt_url_of_another_row_is_known_too(tmp_path, repec):
+def test_an_alt_url_match_alone_goes_to_save(tmp_path, repec, monkeypatch):
+    # alt_urls are no identity (a language version, a revision can share one):
+    # a record matching only an alternate is left to save() and its content
+    # dedup, as before.
     legacy = "https://www.ecb.europa.eu/pub/pdf/scpwps/ecbwp3299.pdf"
     cfg = _setup(tmp_path, [_row("native3299", NATIVE, alt_urls=[legacy])])
+    saved = []
+    from cb_corpus.storage import Storage
+    monkeypatch.setattr(Storage, "save", lambda self, rec, dry_run=False: (
+        saved.append(rec.document_url) or "saved"))
     repec.recs = [_rec(legacy)]
     pipeline.run_repec(["ecb"], dry_run=False, config=cfg)
-    rows = _rows(cfg)
-    assert set(rows) == {"native3299"}
-    assert rows["native3299"]["alt_urls"] == [legacy]          # already there
-    assert rows["native3299"]["alt_source_urls"] == [IDEAS_PAGE]
+    assert saved == [legacy]
+
+
+def test_report_mode_counts_the_kept_out_record(tmp_path, repec):
+    from cb_corpus.runreport import RunReport
+    cfg = _setup(tmp_path, [_row("native3299", NATIVE)])
+    repec.recs = [_rec(SLASHED)]
+    report = RunReport("central-bank-corpus", "repec")
+    pipeline.run_repec(["ecb"], dry_run=False, config=cfg, report=report)
+    src = report.source("ecb")
+    assert src.skipped == {"known_url": 1} and src.skip_samples["known_url"] == [SLASHED]
+    assert src.docs_new == 0
+    assert _rows(cfg)["native3299"]["alt_source_urls"] == [IDEAS_PAGE]
+
+
+def test_a_failed_stamp_warns_and_the_walk_goes_on(tmp_path, repec, monkeypatch, capsys):
+    cfg = _setup(tmp_path, [_row("native3299", NATIVE)])
+    other = "https://www.ecb.europa.eu/pub/pdf/scpwps/ecb.wp3300~aa.en.pdf"
+    from cb_corpus.storage import Storage
+
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(Storage, "stamp_duplicates", boom)
+    saved = []
+    monkeypatch.setattr(Storage, "save", lambda self, rec, dry_run=False: (
+        saved.append(rec.document_url) or "saved"))
+    repec.recs = [_rec(SLASHED), _rec(other, page="https://ideas.repec.org/p/ecb/ecbwps/20263300.html")]
+    pipeline.run_repec(["ecb"], dry_run=False, config=cfg)
+    assert saved == [other]                                   # the walk went on
+    err = capsys.readouterr().err
+    assert "known-url stamp on native3299 failed: OSError: disk full" in err
+    assert "[repec:ecb] known-url: 1" in err and "0 stamped on the owner" in err
 
 
 def test_the_next_night_skips_the_paper_page(tmp_path, repec):
@@ -121,9 +155,13 @@ def test_the_next_night_skips_the_paper_page(tmp_path, repec):
     def discover(self, code, skip_url=None, **kw):
         seen["skipped"] = skip_url(IDEAS_PAGE)
         return iter(())
-    import cb_corpus.sources.repec as R
-    R.RePEcDiscovery.discover_bank = discover            # restored by the fixture
-    pipeline.run_repec(["ecb"], dry_run=False, config=cfg)
+    import pytest as _pytest
+    mp = _pytest.MonkeyPatch()
+    mp.setattr(RePEcDiscovery, "discover_bank", discover)
+    try:
+        pipeline.run_repec(["ecb"], dry_run=False, config=cfg)
+    finally:
+        mp.undo()
     assert seen["skipped"] is True
 
 

@@ -676,26 +676,30 @@ def reindex_bis_from_disk(only_banks: Optional[set[str]] = None,
 
 
 class _KnownUrlFilter:
-    """Keeps a RePEc record out of `save()` when its `document_url` already
-    belongs to ANOTHER row (TASK-78).
+    """Keeps a RePEc record out of `save()` when its `document_url` is the
+    `document_url` of ANOTHER row (TASK-78).
 
     The RePEc walk skips a paper only when its IDEAS page is known. A paper a
     native adapter saved first comes back from RePEc under another spelling of
     the same PDF URL (the ECB's `https://www.ecb.europa.eu//pub/...`): a new
     doc_id (models.DocRecord.doc_id hashes the raw URL), a download, and, when
     the bytes differ, a second row (wp3250, op389, wp3299). Known here means:
-    equal after normalize_url to a row's `document_url` or one of its
-    `alt_urls`, the same rule as Storage.is_known_url, read once per run from
-    the manifests. A record whose own doc_id is indexed still goes to save()
-    (`skip:already-indexed`, as before).
+    equal after normalize_url to a row's `document_url`, read once per run
+    from the manifests. `alt_urls` do not count: they are no identity (one
+    alternate can be shared by distinct papers, e.g. language versions or a
+    revision), so a record matching only an alternate goes to save() and its
+    content dedup decides, as before. A record whose own doc_id is indexed
+    also goes to save() (`skip:already-indexed`, as before).
 
     A kept-out record is counted (`known_url` in the run report, one stderr
-    line per bank) and, outside a dry run, stamped on the owner row as
-    duplicate-content stamping does (Storage.stamp_duplicates: the URL
-    spelling into `alt_urls`, the IDEAS page into `alt_source_urls`, a line in
+    line per bank) and, outside a dry run, its IDEAS page is stamped on the
+    owner row's `alt_source_urls` (Storage.stamp_duplicates, as
+    duplicate-content stamping does, with a line in
     `reports/duplicate_stamps.jsonl`), so the next night skips the paper at its
-    page. An HTML-rendered owner is not stamped (is_stampable_owner): the paper
-    is kept out again each night, never saved twice."""
+    page. The URL spelling itself is never added to `alt_urls`: it normalizes to
+    the owner's own URL. An HTML-rendered owner is not stamped
+    (is_stampable_owner); a failed stamp is a warning: either way the record is
+    still kept out, never saved twice, and the walk goes on."""
 
     def __init__(self, storage: Storage):
         self.storage = storage
@@ -706,13 +710,13 @@ class _KnownUrlFilter:
             if not did:
                 continue
             self.ids.add(did)
-            for u in [row.get("document_url"), *(row.get("alt_urls") or [])]:
-                if isinstance(u, str) and u:
-                    self.owner.setdefault(normalize_url(u), did)
+            u = row.get("document_url")
+            if isinstance(u, str) and u:
+                self.owner.setdefault(normalize_url(u), did)
 
     def __call__(self, recs: Iterable[DocRecord], code: str, *, dry_run: bool,
                  stats=None) -> Iterator[DocRecord]:
-        kept_out = 0
+        kept_out = stamped = 0
         try:
             for r in recs:
                 owner = self.owner.get(normalize_url(r.document_url or ""))
@@ -722,15 +726,21 @@ class _KnownUrlFilter:
                 kept_out += 1
                 if stats is not None:
                     stats.record_skip("known_url", r.document_url)
-                if not dry_run:
-                    self.storage.stamp_duplicates(
+                if dry_run:
+                    continue
+                try:
+                    _, _, persisted = self.storage.stamp_duplicates(
                         [{"url": r.document_url, "source_url": r.source_url or "",
                           "owner_doc_id": owner}], f"repec:{code}")
+                    stamped += owner in persisted
+                except Exception as exc:  # noqa: BLE001 - bookkeeping must not stop the walk
+                    print(f"[repec:{code}] WARNING: known-url stamp on {owner} failed: "
+                          f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         finally:
             if kept_out:
-                print(f"[repec:{code}] known-url: {kept_out} (PDF URL already owned by "
-                      f"another row; not saved{'' if dry_run else ', stamped on the owner'})",
-                      file=sys.stderr, flush=True)
+                print(f"[repec:{code}] known-url: {kept_out} (PDF URL already another row's; "
+                      f"not saved" + ("" if dry_run else f", {stamped} stamped on the owner")
+                      + ")", file=sys.stderr, flush=True)
 
 
 def run_repec(bank_codes: Optional[Iterable[str]] = None,
