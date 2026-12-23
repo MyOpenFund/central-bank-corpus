@@ -35,10 +35,11 @@ E2 = "/publikationen/finanzstabilitaetsbericht/.*\\.pdf$"
 sitemap_url = "https://www.bankofcanada.ca/wp-sitemap.xml"
 [ca.sitemap.patterns]
 A3 = "/core-functions/monetary-policy/.*deliberations.*"
-# Reports only: every real MPR lives under /publications/mpr/mpr-<year>-. The
-# pattern is searched, not anchored, so a looser one also took the index page,
-# /content_type/publications/mpr/ and a landing page (TASK-78).
-E1 = "/publications/mpr/mpr-\\d{4}-"
+# Reports only: every real MPR lives under /publications/mpr/mpr-<YYYY>-<MM>,
+# the same rule as dates.BOC_MPR_REPORT_URL (a test keeps them in step). The
+# pattern is searched, so it is anchored on the host: a looser one also took
+# the index page, /content_type/publications/mpr/ and a landing page (TASK-78).
+E1 = "^https://www\\.bankofcanada\\.ca/publications/mpr/mpr-\\d{4}-\\d{2}"
 
 # jp (BoJ) is a hand-written adapter (cb_corpus/adapters/boj.py): A3 minutes +
 # native D1 working papers. Its A3 listing config lives there, not here.
