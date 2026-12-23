@@ -68,7 +68,16 @@ without it), `DISCOVER_TYPES` (`full` = whole A–F scope, or comma list),
 `DISCOVER_ROUNDS` (1 = incremental), `DISCOVER_WORKERS` (parallel banks,
 default 6 — the single knob bounding CPU/RAM/bandwidth),
 `DISCOVER_BANK_TIMEOUT` (seconds per bank before the crawl is killed and the
-bank is counted as failed, default 10800).
+bank is counted as failed, default 10800), `CATALOG_TIMEOUT` (seconds for each
+catalog phase, `bis-sitemap` then `repec`, default 21600: a hung phase is killed,
+logged `<phase> TIMEOUT after <n>s`, and the sync ends FAILED with an ntfy alert,
+instead of holding the lock while every later night logs `SKIPPED`; a malformed
+value fails the job before the lock), `SKIP_ALERT_AFTER` (consecutive `SKIPPED
+(lock busy)` syncs that send an ntfy alert, default 2; a sync that gets the lock
+resets the count, kept in `data/reports/.skipped_streak`; a multi-day campaign
+holding the lock therefore alerts every night from the second skipped sync, and
+the alert's body names the job that holds the lock). A python killed by SIGKILL
+before the timeout (the OOM killer) is logged `<phase> KILLED`, not `TIMEOUT`.
 
 `SYNC_WINDOW_DAYS` (e.g. `"90"`) bounds the nightly catalog phase to a
 freshness window: it caps the BIS sitemap walk to `--years <y0>-<y1>`
