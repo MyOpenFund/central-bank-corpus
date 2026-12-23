@@ -212,6 +212,16 @@ def _main(argv: list[str] | None) -> int:
                     help="captures tried for the `wayback` keyword, newest distinct "
                          "payloads first (default 10)")
 
+    ud = sub.add_parser("url-duplicates",
+                        help="Read-only: list rows whose document_url is one URL after "
+                             "normalisation (duplicate slashes), keep one per group, and "
+                             "write a replace-artifact plan retiring the others. JSON "
+                             "summary on stdout; report in reports/url_duplicates.csv.")
+    ud.add_argument("--plan", default="",
+                    help="plan CSV path (default reports/url_duplicates_plan.csv)")
+    ud.add_argument("--csv", default="",
+                    help="report CSV path (default reports/url_duplicates.csv)")
+
     r = sub.add_parser("report")
     r.add_argument("--banks", default="")
     r.add_argument("--years", type=_years, default=_years("2015-2025"))
@@ -603,6 +613,22 @@ def _main(argv: list[str] | None) -> int:
               f"{len(summary.rows)} plan rows {summary.counts} -> {summary.csv_path}",
               file=sys.stderr)
         return _degraded(summary.counts, "error")
+
+    if args.cmd == "url-duplicates":
+        import json as _json
+        from . import url_duplicates as _ud
+        cfg = Config()
+        groups = _ud.find_url_duplicates(cfg)
+        report = Path(args.csv) if args.csv else cfg.reports_dir / "url_duplicates.csv"
+        plan = Path(args.plan) if args.plan else cfg.reports_dir / "url_duplicates_plan.csv"
+        _ud.write_report(groups, report)
+        n = _ud.write_plan(groups, plan)
+        undecided = sum(g.keep is None for g in groups)
+        print(_json.dumps({"groups": len(groups), "rows_to_retire": n, "undecided": undecided,
+                           "report": str(report), "plan": str(plan)}))
+        print(f"url-duplicates: {len(groups)} group(s), {n} row(s) to retire, "
+              f"{undecided} undecided -> {plan}", file=sys.stderr)
+        return 0
 
     if args.cmd == "sweep-orphans":
         import json as _json

@@ -391,7 +391,25 @@ python -m cb_corpus replace-artifact --plan deploy/plans/2026-11-19-audit-pdfs.c
   `retired_duplicates` audit entry, followed by the retired row's own
   `retired_duplicates` entries (chained retire), moves the file to
   `data/raw_orphans/` and removes the row from its manifest. The vault soft-deletes it at
-  its next full ingest (the row stops being seen).
+  its next full ingest (the row stops being seen). An owner rendered from HTML is accepted
+  only when the retired row's `document_url` is the owner's own after normalisation (one
+  page under two spellings, see `url-duplicates` below), its stored HTML hashes to its
+  `sha256`, a rendered PDF passes the content check, and every URL of the retired row is
+  already the owner's: nothing is stamped on it.
+
+Rows whose `document_url` is one URL after normalisation (duplicate slashes, two doc_ids
+since `doc_id` hashes the raw URL) are listed by a read-only command, which also writes the
+plan that retires them:
+
+```bash
+python -m cb_corpus url-duplicates          # reports/url_duplicates.csv + reports/url_duplicates_plan.csv
+python -m cb_corpus replace-artifact --plan data/reports/url_duplicates_plan.csv           # dry-run
+python -m cb_corpus replace-artifact --plan data/reports/url_duplicates_plan.csv --write
+```
+
+Per group it keeps the row whose `document_url` is already normalised (`single-slash`),
+else the one found on the bank's own site (`bank-site`); a group no rule decides is
+reported as `undecided` and left out of the plan. `alt_urls` do not count.
 
 Outcomes per row (JSON on stdout, `data/reports/replace_artifact.csv`): `replaced` /
 `would-replace`, `retired` / `would-retire`, `already-fixed` / `already-retired` (a rerun
@@ -617,6 +635,7 @@ cb_corpus/
   orphans.py         sweep-orphans (quarantine on-disk duplicates)
   pdf_audit.py       audit-pdfs (stored PDFs against the content check, read-only)
   replace_artifact.py  replace-artifact (re-fetch or retire a bad artifact from a plan CSV)
+  url_duplicates.py    url-duplicates (rows sharing one document URL, and their retire plan)
   document_url_migrate.py  migrate-document-url (one-shot: stored key pdf_url -> document_url)
   contract_migrate.py  migrate-contract (one-shot: stored rows -> documents contract)
   vocabulary.py      vocabulary.json (documents-contract codes, generated from the code)

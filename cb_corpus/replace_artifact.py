@@ -36,7 +36,12 @@ a CSV with the columns `doc_id, action, candidates, note`:
 * `action=retire`: `candidates` is `duplicate-of:<owner doc_id>`. The owner must
   be another manifest row, a real PDF owner (`storage.is_stampable_owner`),
   whose file passes the content check on disk AND hashes to the owner row's
-  own `sha256`. Refused when the retired row's file IS the owner's file
+  own `sha256`. One exception (TASK-78): an owner rendered from HTML, when the
+  retired row's `document_url` is the owner's own after normalize_url (one page
+  under two spellings, listed by `url-duplicates`); then its stored HTML must
+  hash to its `sha256`, a rendered PDF must pass the content check, and every
+  URL of the retired row must already be the owner's, since nothing is ever
+  stamped on an HTML owner (`_Run._html_owner_files`). Refused when the retired row's file IS the owner's file
   (`os.path.samefile`: same path or a hard link; moving it would take the
   owner's bytes away) and when either doc_id appears more than once in the
   manifests. With `--write`, in this order (each step is idempotent, so a
@@ -374,6 +379,50 @@ class _Run:
         row["sha256"] = new_sha
         res["outcome"] = "replaced"
 
+    def _html_owner_files(self, row: dict, owner: dict, owner_id: str,
+                          pairs: list[tuple[str, str]]) -> list[Path]:
+        """The files of an owner rendered from HTML, checked, for a retire.
+
+        Allowed only when the retired row's `document_url` is the owner's own
+        after normalize_url (the pre-#14 duplicate-slash rows, TASK-78): one
+        page under two spellings, so the reason HTML owners are refused (an
+        HTML page can change; a shared error page would absorb unrelated URLs)
+        does not apply. The owner's `sha256` is its stored HTML's: that file
+        must exist and hash to it; a rendered PDF at `local_path` must pass the
+        content check. Nothing new may be stamped on it: every URL and page of
+        the retired row must already be the owner's (its own or an alternate,
+        after normalize_url), since duplicate-content stamping never writes on
+        an HTML owner either."""
+        mine = normalize_url(row.get(URL_KEY) or "")
+        if not mine or mine != normalize_url(owner.get(URL_KEY) or ""):
+            raise _RowError(f"owner {owner_id} is not a real PDF owner (mime_type "
+                            f"{owner.get('mime_type')!r}, html_path "
+                            f"{'set' if owner.get('html_path') else 'unset'}) and its "
+                            f"document_url is not the retired row's")
+        hlp = owner.get("html_path") or ""
+        hpath = self.cfg.resolve_stored_path(hlp)
+        if hpath is None or not hpath.is_file():
+            raise _RowError(f"owner {owner_id} has no stored HTML ({hlp!r})")
+        if _disk(hpath)[1] != (owner.get("sha256") or ""):
+            raise _RowError(f"owner {owner_id} HTML does not hash to its row's sha256")
+        files = [hpath]
+        lp = self.cfg.resolve_stored_path(owner.get("local_path") or "")
+        if lp is not None and lp != hpath:
+            if lp.suffix.lower() == ".pdf":
+                problem = pdf_file_problem(lp, self.cfg)
+                if problem:
+                    raise _RowError(f"owner {owner_id} rendered PDF fails the content "
+                                    f"check: {problem}")
+            files.append(lp)
+        urls, srcs = _known(owner, URL_KEY, "alt_urls"), _known(owner, "source_url",
+                                                                 "alt_source_urls")
+        new = sorted({u for u, _ in pairs if u and normalize_url(u) not in urls}
+                     | {s for _, s in pairs if s and normalize_url(s) not in srcs})
+        if new:
+            raise _RowError(f"owner {owner_id} is rendered from HTML and cannot take the "
+                            f"retired row's other URLs: {' '.join(new)}")
+        return files
+
     def retire(self, plan: PlanRow, res: dict) -> None:
         if len(plan.candidates) != 1 or not plan.candidates[0].startswith(DUPLICATE_OF):
             raise _RowError(f"retire needs exactly one `{DUPLICATE_OF}<owner doc_id>` "
@@ -396,21 +445,27 @@ class _Run:
         res["bank_code"] = row.get(SOURCE_KEY) or ""
         self._single(plan.doc_id, "row")
         self._single(owner_id, "owner")
-        if not is_stampable_owner(owner, self.cfg):
-            raise _RowError(f"owner {owner_id} is not a real PDF owner (mime_type "
-                            f"{owner.get('mime_type')!r}, html_path "
-                            f"{'set' if owner.get('html_path') else 'unset'})")
-        olp = owner.get("local_path") or ""
-        opath = self.cfg.resolve_stored_path(olp)
-        if opath is None:
-            raise _RowError(f"owner {owner_id} has no resolvable local_path ({olp!r})")
-        problem = pdf_file_problem(opath, self.cfg)
-        if problem:
-            raise _RowError(f"owner {owner_id} file fails the content check: {problem}")
-        osize, osha = _disk(opath)
-        if osha != (owner.get("sha256") or ""):
-            raise _RowError(f"owner {owner_id} file does not hash to its row's sha256")
-        res["new_size"], res["new_sha256"] = osize, osha
+        # The retired row's URLs and alternates, to stamp on the owner (#56).
+        pairs = [(row.get(URL_KEY) or "", row.get("source_url") or ""),
+                 *((u, "") for u in _strings(row.get("alt_urls"))),
+                 *(("", u) for u in _strings(row.get("alt_source_urls")))]
+        html_owner = not is_stampable_owner(owner, self.cfg)
+        if html_owner:
+            owner_files = self._html_owner_files(row, owner, owner_id, pairs)
+            res["new_size"], res["new_sha256"] = _disk(owner_files[0])
+        else:
+            olp = owner.get("local_path") or ""
+            opath = self.cfg.resolve_stored_path(olp)
+            if opath is None:
+                raise _RowError(f"owner {owner_id} has no resolvable local_path ({olp!r})")
+            problem = pdf_file_problem(opath, self.cfg)
+            if problem:
+                raise _RowError(f"owner {owner_id} file fails the content check: {problem}")
+            osize, osha = _disk(opath)
+            if osha != (owner.get("sha256") or ""):
+                raise _RowError(f"owner {owner_id} file does not hash to its row's sha256")
+            res["new_size"], res["new_sha256"] = osize, osha
+            owner_files = [opath]
 
         paths: list[Path] = []
         for key in ("local_path", "html_path"):
@@ -419,13 +474,14 @@ class _Run:
             if p is not None and p not in paths:
                 if not _inside(p, self.cfg.raw_dir):
                     raise _RowError(f"{key} {p} is outside {self.cfg.raw_dir}")
-                try:
-                    same = p.exists() and os.path.samefile(p, opath)
-                except OSError:
-                    same = False
-                if same:
-                    raise _RowError(f"{key} {p} is the owner's file ({opath}): moving it "
-                                    f"would take the owner's bytes away")
+                for opath in owner_files:
+                    try:
+                        same = p.exists() and os.path.samefile(p, opath)
+                    except OSError:
+                        same = False
+                    if same:
+                        raise _RowError(f"{key} {p} is the owner's file ({opath}): moving "
+                                        f"it would take the owner's bytes away")
                 sharers = sorted(self.users_of.get(self._path_key(lp), set()) - {plan.doc_id})
                 if sharers:
                     raise _RowError(f"{key} {p} is also the file of {', '.join(sharers)}: "
@@ -437,19 +493,18 @@ class _Run:
             res["outcome"] = "would-retire"
             return
 
-        st = self.storage()
-        # The row's own URLs first, then every alternate it carries (stamped by
-        # the nightly duplicate machinery or an earlier retire onto it): all of
-        # them move to the owner, or discovery would mint the row again from one.
-        # One log line per URL: an alternate is not paired with any page.
-        pairs = [(row.get(URL_KEY) or "", row.get("source_url") or ""),
-                 *((u, "") for u in _strings(row.get("alt_urls"))),
-                 *(("", u) for u in _strings(row.get("alt_source_urls")))]
-        _, _, persisted = st.stamp_duplicates(
-            [{"url": u, "source_url": s, "owner_doc_id": owner_id} for u, s in pairs if u or s],
-            LABEL)
-        if owner_id not in persisted:
-            raise _RowError(f"owner {owner_id} could not be stamped (row changed?)")
+        if not html_owner:
+            # The row's own URLs first, then every alternate it carries (stamped
+            # by the nightly duplicate machinery or an earlier retire onto it):
+            # all of them move to the owner, or discovery would mint the row
+            # again from one. One log line per URL: an alternate is not paired
+            # with any page. (An HTML owner has nothing new to take: checked by
+            # _html_owner_files.)
+            _, _, persisted = self.storage().stamp_duplicates(
+                [{"url": u, "source_url": s, "owner_doc_id": owner_id}
+                 for u, s in pairs if u or s], LABEL)
+            if owner_id not in persisted:
+                raise _RowError(f"owner {owner_id} could not be stamped (row changed?)")
         entry = {"doc_id": plan.doc_id, "document_url": row.get(URL_KEY) or "",
                  "source_url": row.get("source_url") or "",
                  "previous_sha256": row.get("sha256") or "", "at": self.at(),
@@ -496,6 +551,11 @@ class _Run:
         mem = owner.setdefault("retired_duplicates", [])
         mem.extend(_new_entries(mem, (entry, *carried)))
         res["outcome"] = "retired"
+
+
+def _known(owner: dict, own_key: str, alt_key: str) -> set[str]:
+    return {normalize_url(u) for u in [owner.get(own_key) or "", *_strings(owner.get(alt_key))]
+            if u}
 
 
 class _RowError(Exception):
