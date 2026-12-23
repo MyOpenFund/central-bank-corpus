@@ -408,8 +408,10 @@ python -m cb_corpus replace-artifact --plan data/reports/url_duplicates_plan.csv
 ```
 
 Per group it keeps the row whose `document_url` is already normalised (`single-slash`),
-else the one found on the bank's own site (`bank-site`); a group no rule decides is
-reported as `undecided` and left out of the plan. `alt_urls` do not count.
+else the one found on the bank's own site (`bank-site`); a group no rule decides, or whose
+rows differ in bank or doc type, is reported as `undecided` and left out of the plan.
+`alt_urls` do not count. With nothing left to retire the plan has no rows, and
+`replace-artifact` refuses it ("no rows"): that is the expected end state.
 
 Outcomes per row (JSON on stdout, `data/reports/replace_artifact.csv`): `replaced` /
 `would-replace`, `retired` / `would-retire`, `already-fixed` / `already-retired` (a rerun

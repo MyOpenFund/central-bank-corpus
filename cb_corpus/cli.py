@@ -628,6 +628,9 @@ def _main(argv: list[str] | None) -> int:
                            "report": str(report), "plan": str(plan)}))
         print(f"url-duplicates: {len(groups)} group(s), {n} row(s) to retire, "
               f"{undecided} undecided -> {plan}", file=sys.stderr)
+        if undecided:
+            print(f"!! url-duplicates: {undecided} group(s) left out of the plan (no rule "
+                  f"names the row to keep): see role=undecided in {report}", file=sys.stderr)
         return 0
 
     if args.cmd == "sweep-orphans":

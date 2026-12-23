@@ -30,11 +30,13 @@ HTML_A = b"<html><body>Interview, version seen in 2019</body></html>" + b" " * 2
 HTML_B = b"<html><body>Interview, version seen in 2026</body></html>" + b" " * 2000
 
 
-def _html_row(doc_id, url, html, **kw):
+def _html_row(doc_id, url, html, retired_duplicates=None, **kw):
     """A rendered HTML row: sha256 of the stored HTML, a PDF render at local_path."""
     r = _row(doc_id, "ecb", content=html, doc_type="C2", document_url=url,
              html_path=f"raw/ecb/C2/2019/{doc_id}.html", **kw)
     r["sha256"] = sha(html)
+    if retired_duplicates is not None:
+        r["retired_duplicates"] = retired_duplicates
     return r
 
 
@@ -94,12 +96,16 @@ def test_alt_urls_and_distinct_urls_are_not_duplicates(tmp_path):
     assert find_url_duplicates(cfg) == []
 
 
-def test_groups_span_banks_only_within_one_url(tmp_path):
+@pytest.mark.parametrize("other", ["bank", "doc_type"])
+def test_a_group_across_banks_or_types_is_undecided(tmp_path, other):
+    # One raw URL under two banks or doc types is two doc_ids too, but which
+    # row is right is a judgement no rule here can make.
     a = _row("a", "ecb", content=GOOD, document_url="https://x.org//p.pdf")
-    b = _row("b", "fr", content=GOOD2, document_url="https://x.org/p.pdf")
+    b = _row("b", "fr" if other == "bank" else "ecb", content=GOOD2,
+             document_url="https://x.org/p.pdf", doc_type="D2" if other == "doc_type" else "D1")
     cfg = _setup(tmp_path, [(a, GOOD), (b, GOOD2)])
     (g,) = find_url_duplicates(cfg)
-    assert (g.keep, g.retire) == ("b", ["a"])
+    assert (g.keep, g.rule, g.retire) == (None, "undecided", [])
 
 
 def test_cli_writes_the_report_and_a_plan_that_replace_artifact_reads(tmp_path, monkeypatch,
@@ -182,3 +188,55 @@ def test_the_pdf_rule_is_unchanged_for_a_pdf_owner(tmp_path):
                           write=True, fetcher=FakeFetcher())
     assert _one(s, "ghost")["outcome"] == "retired"
     assert _rows(cfg)["owner"]["alt_source_urls"] == ["https://ideas.repec.org/p/ecb/ecbwps/1.html"]
+
+
+def test_an_owner_gone_after_the_checks_stops_the_retire(tmp_path, monkeypatch):
+    # Another writer removes the owner row between the snapshot and the audit:
+    # the retire must stop before moving anything (the PDF path does, through
+    # its stamp; the HTML path stamps nothing, so the audit merge says it).
+    import cb_corpus.replace_artifact as ra
+    from cb_corpus.storage import remove_rows_locked
+    ghost, owner, cfg = _pair(tmp_path)
+    real = ra._Run._html_owner_files
+
+    def then_vanish(self, *a, **k):
+        files = real(self, *a, **k)
+        remove_rows_locked(cfg, {"ecb": ["owner"]})
+        return files
+    monkeypatch.setattr(ra._Run, "_html_owner_files", then_vanish)
+    s = replace_artifacts(cfg, _plan(tmp_path, [["ghost", "retire", "duplicate-of:owner", "n"]]),
+                          write=True, fetcher=FakeFetcher())
+    r = _one(s, "ghost")
+    assert r["outcome"] == "error" and "owner" in r["error"]
+    assert set(_rows(cfg)) == {"ghost"}
+    assert _file(cfg, ghost).exists() and (cfg.data_dir / ghost["html_path"]).exists()
+
+
+def test_the_report_compares_html_with_html_for_an_html_owner(tmp_path):
+    _, _, cfg = _pair(tmp_path)
+    s = replace_artifacts(cfg, _plan(tmp_path, [["ghost", "retire", "duplicate-of:owner", "n"]]),
+                          write=False, fetcher=FakeFetcher())
+    r = _one(s, "ghost")
+    assert (r["old_size"], r["old_sha256"]) == (len(HTML_A), sha(HTML_A))
+    assert (r["new_size"], r["new_sha256"]) == (len(HTML_B), sha(HTML_B))
+
+
+def test_an_html_owner_whose_rendered_pdf_is_bad_is_refused(tmp_path):
+    from tests.test_replace_artifact import TRUNCATED
+    _, owner, cfg = _pair(tmp_path)
+    _file(cfg, owner).write_bytes(TRUNCATED)
+    s = replace_artifacts(cfg, _plan(tmp_path, [["ghost", "retire", "duplicate-of:owner", "n"]]),
+                          write=True, fetcher=FakeFetcher())
+    r = _one(s, "ghost")
+    assert r["outcome"] == "error" and "rendered PDF" in r["error"]
+
+
+def test_a_chained_retire_onto_an_html_owner_carries_the_audit(tmp_path):
+    entry = {"doc_id": "older", "document_url": ECB + "/" + IV, "source_url": "",
+             "previous_sha256": "", "at": "t", "note": "earlier"}
+    ghost, owner, cfg = _pair(tmp_path, retired_duplicates=[entry])
+    cfg.manifest_file("ecb").write_text("".join(json.dumps(r) + "\n" for r in (ghost, owner)))
+    s = replace_artifacts(cfg, _plan(tmp_path, [["ghost", "retire", "duplicate-of:owner", "n"]]),
+                          write=True, fetcher=FakeFetcher())
+    assert _one(s, "ghost")["outcome"] == "retired"
+    assert [e["doc_id"] for e in _rows(cfg)["owner"]["retired_duplicates"]] == ["ghost", "older"]

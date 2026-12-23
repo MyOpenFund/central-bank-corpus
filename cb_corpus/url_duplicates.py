@@ -17,7 +17,9 @@ that names exactly one row:
 * `bank-site`: the row found on the bank's own site (`provenance` bank_site),
   over a RePEc or BIS-index copy.
 
-When no rule decides, the group is `undecided`: reported, never planned.
+When no rule decides, or the rows differ in bank or doc type (one URL filed
+twice: which filing is right is a judgement), the group is `undecided`:
+reported, never planned.
 
 `write_report` writes one CSV line per row of every group;
 `write_plan` writes a `replace-artifact` plan (`doc_id,action,candidates,note`)
@@ -55,6 +57,9 @@ class UrlGroup:
 
 
 def _choose(rows: list[dict]) -> tuple[Optional[str], str]:
+    if (len({r.get(SOURCE_KEY) for r in rows}) > 1
+            or len({r.get("doc_type") for r in rows}) > 1):
+        return None, "undecided"         # which bank or type is right: no rule here
     single = [r for r in rows if r[URL_KEY] == normalize_url(r[URL_KEY])]
     if len(single) == 1:
         return single[0]["doc_id"], "single-slash"

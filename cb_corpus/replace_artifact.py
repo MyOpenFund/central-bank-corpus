@@ -488,6 +488,11 @@ class _Run:
                                     f"moving it would take their bytes away")
                 paths.append(p)
         size = _disk(paths[0])[0] if paths else None
+        if html_owner:
+            # Compare like with like in the report: the owner's numbers are its
+            # stored HTML's, so the retired row's are too (its sha256 is its HTML's).
+            hp = self.cfg.resolve_stored_path(row.get("html_path") or "")
+            size = _disk(hp)[0] if hp is not None else None
         res["old_size"], res["old_sha256"] = size, row.get("sha256") or ""
         if not self.write:
             res["outcome"] = "would-retire"
@@ -516,7 +521,10 @@ class _Run:
 
         stamped: dict[str, list] = {}
 
+        audited: list[bool] = []
+
         def audit(r: dict) -> bool:
+            audited.append(True)
             # `r` is the owner as re-read under the lock, already stamped: its
             # alternates refresh the in-memory owner (below), so a later row of
             # the same plan retiring THIS owner carries them on.
@@ -531,6 +539,11 @@ class _Run:
             return True
 
         merge_rows_locked(self.cfg, {owner[SOURCE_KEY]: {owner_id: audit}})
+        if not audited:
+            # The owner row left its manifest since the run read it (another
+            # writer): stop before any file moves or the row loses its audit.
+            raise _RowError(f"owner {owner_id} is no longer in {owner[SOURCE_KEY]}.jsonl "
+                            f"(changed since the run started): nothing moved")
         owner.update(stamped)
 
         for p in paths:
