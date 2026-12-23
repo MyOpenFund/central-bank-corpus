@@ -28,6 +28,8 @@ DATA_DIR="${CB_DATA_DIR:-/app/data}"
 LOCK="$DATA_DIR/.cb.lock"
 LOG="$DATA_DIR/reports/nas_runs.log"
 STATUS="$DATA_DIR/reports/last_run_status"
+# Consecutive SKIPPED syncs (lock busy), reset by a sync that gets the lock.
+SKIP_STREAK="$DATA_DIR/reports/.skipped_streak"
 
 mkdir -p "$DATA_DIR/reports"
 cd "$APP_DIR" || exit 1   # the crawler writes to ./data (relative)
@@ -74,6 +76,19 @@ if [ "$SYNC_MODE" = "window" ]; then
   case "$SYNC_WINDOW_DAYS" in
     *[!0-9]*|'')
       log "FAILED (invalid SYNC_WINDOW_DAYS)"
+      echo "$(ts) FAILED [$JOB] rc=2" > "$STATUS"
+      exit 2 ;;
+  esac
+fi
+
+# Same cheap fail for CATALOG_TIMEOUT (TASK-86): the wall-clock bound of each
+# catalog phase (bis-sitemap, repec), in seconds, default 6 h. A hung phase
+# used to hold the lock for good, and every later sync only logged SKIPPED.
+CATALOG_TIMEOUT="${CATALOG_TIMEOUT:-21600}"
+if [ "$JOB" = "sync" ]; then
+  case "$CATALOG_TIMEOUT" in
+    *[!0-9]*|''|0)
+      log "FAILED (invalid CATALOG_TIMEOUT)"
       echo "$(ts) FAILED [$JOB] rc=2" > "$STATUS"
       exit 2 ;;
   esac
@@ -162,6 +177,20 @@ run_discover() {
   fi
 }
 
+# One catalog phase, bounded by CATALOG_TIMEOUT (SIGTERM, SIGKILL 60 s later),
+# tee'd to catalogs.log. Returns the phase's rc (124/137 on a timeout, logged).
+run_catalog() {
+  local name="$1" rc
+  shift
+  timeout -k 60 "$CATALOG_TIMEOUT" python -m cb_corpus "$@" 2>&1 \
+    | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
+  rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    log "$name TIMEOUT after ${CATALOG_TIMEOUT}s"
+  fi
+  return "$rc"
+}
+
 run_sync() {
   if [ -z "${DISCOVER_BANKS:-}" ]; then
     echo "run-job: DISCOVER_BANKS not set — refusing an implicit all-banks sync" >&2
@@ -187,23 +216,19 @@ run_sync() {
     local y0 y1
     y0=$(date -u -d "-${SYNC_WINDOW_DAYS} days" +%Y)
     y1=$(date -u +%Y)
-    python -m cb_corpus bis-sitemap --years "${y0}-${y1}" --download 2>&1 \
-      | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
+    run_catalog bis-sitemap bis-sitemap --years "${y0}-${y1}" --download
     rc=$?
     if [ "$rc" -eq 3 ]; then degraded=3; elif [ "$rc" -ne 0 ]; then return "$rc"; fi
     if [ "$rc" -eq 3 ]; then log "bis-sitemap DEGRADED"; else log "bis-sitemap OK"; fi
-    python -m cb_corpus repec --incremental --download 2>&1 \
-      | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
+    run_catalog repec repec --incremental --download
     rc=$?
     if [ "$rc" -eq 3 ]; then degraded=3; elif [ "$rc" -ne 0 ]; then return "$rc"; fi
   else
-    python -m cb_corpus bis-sitemap --download 2>&1 \
-      | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
+    run_catalog bis-sitemap bis-sitemap --download
     rc=$?
     if [ "$rc" -eq 3 ]; then degraded=3; elif [ "$rc" -ne 0 ]; then return "$rc"; fi
     if [ "$rc" -eq 3 ]; then log "bis-sitemap DEGRADED"; else log "bis-sitemap OK"; fi
-    python -m cb_corpus repec --download 2>&1 \
-      | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
+    run_catalog repec repec --download
     rc=$?
     if [ "$rc" -eq 3 ]; then degraded=3; elif [ "$rc" -ne 0 ]; then return "$rc"; fi
   fi
@@ -238,10 +263,24 @@ case "$JOB" in
     flock -n 9 || { log "WAITING (lock busy)"; flock 9; } ;;
   *)
     if ! flock -n 9; then
-      log "SKIPPED (lock busy)"
+      # One skip is normal (a long sync overlapping the next tick); several
+      # in a row mean a run is wedged on the lock (TASK-86): alert from
+      # SKIP_ALERT_AFTER (default 2) consecutive skips. Exit stays 0.
+      streak=$(( $(cat "$SKIP_STREAK" 2>/dev/null || echo 0) + 1 ))
+      echo "$streak" > "$SKIP_STREAK"
+      if [ "$streak" -gt 1 ]; then
+        log "SKIPPED (lock busy, $streak in a row)"
+      else
+        log "SKIPPED (lock busy)"
+      fi
       echo "$(ts) SKIPPED [$JOB]" > "$STATUS"
+      if [ "$streak" -ge "${SKIP_ALERT_AFTER:-2}" ]; then
+        notify_fail "cb_corpus ${JOB} skipped ${streak} runs in a row (lock busy)" \
+          "$(grep -E 'START' "$LOG" 2>/dev/null | tail -n 1 | head -c 300)"
+      fi
       exit 0
-    fi ;;
+    fi
+    rm -f "$SKIP_STREAK" ;;
 esac
 
 if [ "$JOB" = "sync" ]; then

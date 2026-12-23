@@ -16,6 +16,8 @@ services:
       DISCOVER_WORKERS: "6"    # banks crawled in parallel (bounds CPU/RAM/bandwidth)
       SYNC_WINDOW_DAYS: "90"   # catalog freshness window Mon-Sat; Sunday sweeps full
       # DISCOVER_BANK_TIMEOUT: "10800"  # s per bank before the crawl is killed
+      # CATALOG_TIMEOUT: "21600"        # s per catalog phase (bis-sitemap, repec) before it is killed
+      # SKIP_ALERT_AFTER: "2"            # consecutive SKIPPED syncs before an ntfy alert
       # Content check on downloads (deploy/README.md § Content check); invalid -> warning + default
       # CB_MIN_PDF_BYTES: "1024"          # smallest accepted PDF, 0 = no floor
       # CB_PDF_REQUIRE_EOF: "1"           # 0 = accept a PDF without a trailing %%EOF

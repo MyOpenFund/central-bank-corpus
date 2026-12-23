@@ -20,6 +20,9 @@ if [ "$*" = "-m cb_corpus list-banks" ]; then
   printf '3 banks\n'
 fi
 case "$*" in
+  *"${PY_HANG_MATCH:-@@none@@}"*) sleep 30 ;;
+esac
+case "$*" in
   *"${PY_FAIL_MATCH:-@@none@@}"*) exit 1 ;;
 esac
 case "$*" in
@@ -421,3 +424,52 @@ grep -q "NTFY FAILED (notification not delivered)" "$D/reports/nas_runs.log" \
 unset PY_FAIL_MATCH DISCOVER_BANKS NTFY_URL CURL_EXIT
 
 echo "RUN_JOB_NOTIFY_OK"
+
+# T20 — a hung catalog phase is killed by CATALOG_TIMEOUT (TASK-86): the sync
+# fails (no native phase, FAILED, ntfy), instead of holding the lock forever.
+newdir; export DISCOVER_BANKS="us" CATALOG_TIMEOUT=1 PY_HANG_MATCH="bis-sitemap"
+START=$(date +%s)
+if /app/deploy/run-job.sh sync; then fail "a timed-out catalog must fail the sync"; fi
+END=$(date +%s)
+[ $((END - START)) -lt 20 ] || fail "bis-sitemap was not killed by CATALOG_TIMEOUT"
+grep -q "\[sync\] bis-sitemap TIMEOUT after 1s" "$D/reports/nas_runs.log" || fail "bis-sitemap TIMEOUT not logged"
+grep -q "FAILED \[sync\] rc=124" "$D/reports/last_run_status" || fail "timeout status missing"
+if grep -q "cb_corpus discover" "$PY_LOG"; then fail "native phase must not run after a catalog timeout"; fi
+
+# T20b — same for the repec phase.
+newdir; export PY_HANG_MATCH="cb_corpus repec"
+if /app/deploy/run-job.sh sync; then fail "a timed-out repec must fail the sync"; fi
+grep -q "\[sync\] repec TIMEOUT after 1s" "$D/reports/nas_runs.log" || fail "repec TIMEOUT not logged"
+unset PY_HANG_MATCH CATALOG_TIMEOUT
+
+# T20c — CATALOG_TIMEOUT must be a positive integer: refused before any phase.
+newdir; export CATALOG_TIMEOUT="soon"
+if /app/deploy/run-job.sh sync; then fail "a malformed CATALOG_TIMEOUT must fail"; fi
+if [ -f "$PY_LOG" ] && grep -q "bis-sitemap" "$PY_LOG"; then fail "no phase may run with a malformed CATALOG_TIMEOUT"; fi
+unset CATALOG_TIMEOUT DISCOVER_BANKS
+
+# T21 — repeated SKIPPED alerts (TASK-86): one skip is normal (a long sync
+# overlapping the next tick), SKIP_ALERT_AFTER (default 2) in a row is not.
+newdir; export DISCOVER_BANKS="us" NTFY_URL="https://ntfy.example/topic" CURL_LOG="$D/curl.log"
+( exec 9>"$D/.cb.lock"; flock 9; sleep 6 ) &
+HOLDER=$!
+sleep 0.5
+/app/deploy/run-job.sh sync || fail "skip 1 must exit 0"
+if [ -f "$CURL_LOG" ]; then fail "one skip must not alert"; fi
+/app/deploy/run-job.sh sync || fail "skip 2 must exit 0"
+grep -q "CURLARGS:.*Title: cb_corpus sync skipped 2 runs in a row (lock busy)" "$CURL_LOG" \
+  || fail "two skips in a row must alert"
+grep -q "\[sync\] SKIPPED (lock busy, 2 in a row)" "$D/reports/nas_runs.log" || fail "streak not logged"
+wait "$HOLDER"
+# a run that gets the lock resets the streak: the next skip is "1 in a row" again
+AUTOCOMMIT=0 /app/deploy/run-job.sh sync || fail "the run after the skips must succeed"
+rm -f "$CURL_LOG"
+( exec 9>"$D/.cb.lock"; flock 9; sleep 3 ) &
+HOLDER=$!
+sleep 0.5
+/app/deploy/run-job.sh sync || fail "skip after reset must exit 0"
+if [ -f "$CURL_LOG" ]; then fail "the streak must reset after a run that got the lock"; fi
+wait "$HOLDER"
+unset DISCOVER_BANKS NTFY_URL CURL_LOG
+
+echo "RUN_JOB_TIMEOUT_OK"
