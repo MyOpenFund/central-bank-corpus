@@ -74,7 +74,10 @@ logged `<phase> TIMEOUT after <n>s`, and the sync ends FAILED with an ntfy alert
 instead of holding the lock while every later night logs `SKIPPED`; a malformed
 value fails the job before the lock), `SKIP_ALERT_AFTER` (consecutive `SKIPPED
 (lock busy)` syncs that send an ntfy alert, default 2; a sync that gets the lock
-resets the count, kept in `data/reports/.skipped_streak`).
+resets the count, kept in `data/reports/.skipped_streak`; a multi-day campaign
+holding the lock therefore alerts every night from the second skipped sync, and
+the alert's body names the job that holds the lock). A python killed by SIGKILL
+before the timeout (the OOM killer) is logged `<phase> KILLED`, not `TIMEOUT`.
 
 `SYNC_WINDOW_DAYS` (e.g. `"90"`) bounds the nightly catalog phase to a
 freshness window: it caps the BIS sitemap walk to `--years <y0>-<y1>`

@@ -23,6 +23,9 @@ case "$*" in
   *"${PY_HANG_MATCH:-@@none@@}"*) sleep 30 ;;
 esac
 case "$*" in
+  *"${PY_SIGKILL_MATCH:-@@none@@}"*) kill -9 $$ ;;
+esac
+case "$*" in
   *"${PY_FAIL_MATCH:-@@none@@}"*) exit 1 ;;
 esac
 case "$*" in
@@ -442,11 +445,31 @@ if /app/deploy/run-job.sh sync; then fail "a timed-out repec must fail the sync"
 grep -q "\[sync\] repec TIMEOUT after 1s" "$D/reports/nas_runs.log" || fail "repec TIMEOUT not logged"
 unset PY_HANG_MATCH CATALOG_TIMEOUT
 
-# T20c — CATALOG_TIMEOUT must be a positive integer: refused before any phase.
-newdir; export CATALOG_TIMEOUT="soon"
-if /app/deploy/run-job.sh sync; then fail "a malformed CATALOG_TIMEOUT must fail"; fi
-if [ -f "$PY_LOG" ] && grep -q "bis-sitemap" "$PY_LOG"; then fail "no phase may run with a malformed CATALOG_TIMEOUT"; fi
-unset CATALOG_TIMEOUT DISCOVER_BANKS
+# T20c — CATALOG_TIMEOUT must be a positive integer ("0"/"00" = no timeout for
+# `timeout`, refused too): rc 2 before any phase, logged.
+for bad in soon 0 00; do
+  newdir; export CATALOG_TIMEOUT="$bad"
+  set +e; /app/deploy/run-job.sh sync; rc=$?; set -e
+  [ "$rc" -eq 2 ] || fail "CATALOG_TIMEOUT=$bad must exit 2 (got $rc)"
+  grep -q "FAILED (invalid CATALOG_TIMEOUT)" "$D/reports/nas_runs.log" || fail "invalid CATALOG_TIMEOUT=$bad not logged"
+  if [ -f "$PY_LOG" ] && grep -q "bis-sitemap" "$PY_LOG"; then fail "no phase may run with CATALOG_TIMEOUT=$bad"; fi
+done
+unset CATALOG_TIMEOUT
+
+# T20d — a SIGKILL that is not the timeout (the OOM killer) is not logged as one.
+newdir; export PY_SIGKILL_MATCH="bis-sitemap"
+if /app/deploy/run-job.sh sync; then fail "a killed catalog must fail the sync"; fi
+grep -q "\[sync\] bis-sitemap KILLED (SIGKILL after" "$D/reports/nas_runs.log" || fail "SIGKILL not logged as KILLED"
+if grep -q "TIMEOUT" "$D/reports/nas_runs.log"; then fail "an early SIGKILL must not read as a TIMEOUT"; fi
+unset PY_SIGKILL_MATCH
+
+# T20e — after a timed-out sync the lock is free: the next sync runs.
+newdir; export CATALOG_TIMEOUT=1 PY_HANG_MATCH="bis-sitemap"
+/app/deploy/run-job.sh sync || true
+unset PY_HANG_MATCH CATALOG_TIMEOUT
+AUTOCOMMIT=0 /app/deploy/run-job.sh sync || fail "the sync after a timeout must get the lock and succeed"
+grep -q "\[sync\] OK 1/1" "$D/reports/nas_runs.log" || fail "the sync after a timeout did not run"
+unset DISCOVER_BANKS
 
 # T21 — repeated SKIPPED alerts (TASK-86): one skip is normal (a long sync
 # overlapping the next tick), SKIP_ALERT_AFTER (default 2) in a row is not.
@@ -470,6 +493,21 @@ sleep 0.5
 /app/deploy/run-job.sh sync || fail "skip after reset must exit 0"
 if [ -f "$CURL_LOG" ]; then fail "the streak must reset after a run that got the lock"; fi
 wait "$HOLDER"
-unset DISCOVER_BANKS NTFY_URL CURL_LOG
+
+# T21b — SKIP_ALERT_AFTER=3: two skips stay quiet, the third alerts; a damaged
+# streak file starts over instead of aborting the script.
+newdir; export SKIP_ALERT_AFTER=3 CURL_LOG="$D/curl.log"
+mkdir -p "$D/reports"; echo "abc" > "$D/reports/.skipped_streak"
+( exec 9>"$D/.cb.lock"; flock 9; sleep 6 ) &
+HOLDER=$!
+sleep 0.5
+/app/deploy/run-job.sh sync || fail "skip with a damaged streak file must exit 0"
+grep -q "\[sync\] SKIPPED (lock busy)$" "$D/reports/nas_runs.log" || fail "a damaged streak must restart at 1"
+/app/deploy/run-job.sh sync || fail "skip 2 must exit 0"
+if [ -f "$CURL_LOG" ]; then fail "two skips must not alert with SKIP_ALERT_AFTER=3"; fi
+/app/deploy/run-job.sh sync || fail "skip 3 must exit 0"
+grep -q "skipped 3 runs in a row" "$CURL_LOG" || fail "the third skip must alert with SKIP_ALERT_AFTER=3"
+wait "$HOLDER"
+unset DISCOVER_BANKS NTFY_URL CURL_LOG SKIP_ALERT_AFTER
 
 echo "RUN_JOB_TIMEOUT_OK"

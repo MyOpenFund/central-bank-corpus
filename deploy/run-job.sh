@@ -87,12 +87,27 @@ fi
 CATALOG_TIMEOUT="${CATALOG_TIMEOUT:-21600}"
 if [ "$JOB" = "sync" ]; then
   case "$CATALOG_TIMEOUT" in
-    *[!0-9]*|''|0)
-      log "FAILED (invalid CATALOG_TIMEOUT)"
-      echo "$(ts) FAILED [$JOB] rc=2" > "$STATUS"
-      exit 2 ;;
+    *[!0-9]*|'') bad_timeout=1 ;;
+    *) if [ "$((10#$CATALOG_TIMEOUT))" -eq 0 ]; then bad_timeout=1; else bad_timeout=0; fi ;;
   esac
+  if [ "$bad_timeout" -eq 1 ]; then
+    # "0"/"00" would mean no timeout at all for `timeout`: refused too.
+    log "FAILED (invalid CATALOG_TIMEOUT)"
+    echo "$(ts) FAILED [$JOB] rc=2" > "$STATUS"
+    notify_fail "cb_corpus ${JOB} failed (rc=2)" "invalid CATALOG_TIMEOUT=${CATALOG_TIMEOUT}"
+    exit 2
+  fi
+  CATALOG_TIMEOUT=$((10#$CATALOG_TIMEOUT))
 fi
+# SKIP_ALERT_AFTER: a positive integer, else the default 2 (logged once a run).
+SKIP_ALERT_AFTER="${SKIP_ALERT_AFTER:-2}"
+case "$SKIP_ALERT_AFTER" in
+  *[!0-9]*|'') log "WARNING: invalid SKIP_ALERT_AFTER=${SKIP_ALERT_AFTER}, using 2"
+               SKIP_ALERT_AFTER=2 ;;
+  *) if [ "$((10#$SKIP_ALERT_AFTER))" -eq 0 ]; then
+       log "WARNING: invalid SKIP_ALERT_AFTER=${SKIP_ALERT_AFTER}, using 2"; SKIP_ALERT_AFTER=2
+     else SKIP_ALERT_AFTER=$((10#$SKIP_ALERT_AFTER)); fi ;;
+esac
 
 # ---- discover: parallel per-bank fan-out ------------------------------------
 # One bank = one process = one host: the 0.5s per-host politeness throttle is
@@ -180,13 +195,18 @@ run_discover() {
 # One catalog phase, bounded by CATALOG_TIMEOUT (SIGTERM, SIGKILL 60 s later),
 # tee'd to catalogs.log. Returns the phase's rc (124/137 on a timeout, logged).
 run_catalog() {
-  local name="$1" rc
+  local name="$1" rc started=$SECONDS
   shift
   timeout -k 60 "$CATALOG_TIMEOUT" python -m cb_corpus "$@" 2>&1 \
     | tee -a "$DISCOVER_LOG_DIR/catalogs.log"
   rc=$?
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+  # 124: timeout's SIGTERM ended it. 137 is a SIGKILL: timeout's own -k only
+  # once the bound has passed; before that it was something else (the OOM
+  # killer), logged as such.
+  if [ "$rc" -eq 124 ] || { [ "$rc" -eq 137 ] && [ $((SECONDS - started)) -ge "$CATALOG_TIMEOUT" ]; }; then
     log "$name TIMEOUT after ${CATALOG_TIMEOUT}s"
+  elif [ "$rc" -eq 137 ]; then
+    log "$name KILLED (SIGKILL after $((SECONDS - started))s, before the timeout)"
   fi
   return "$rc"
 }
@@ -266,15 +286,18 @@ case "$JOB" in
       # One skip is normal (a long sync overlapping the next tick); several
       # in a row mean a run is wedged on the lock (TASK-86): alert from
       # SKIP_ALERT_AFTER (default 2) consecutive skips. Exit stays 0.
-      streak=$(( $(cat "$SKIP_STREAK" 2>/dev/null || echo 0) + 1 ))
-      echo "$streak" > "$SKIP_STREAK"
+      prev=$(cat "$SKIP_STREAK" 2>/dev/null || true)
+      case "$prev" in *[!0-9]*|'') prev=0 ;; esac     # missing or damaged: start over
+      streak=$(( 10#$prev + 1 ))
+      echo "$streak" > "$SKIP_STREAK" 2>/dev/null \
+        || log "WARNING: cannot write $SKIP_STREAK (SKIPPED streak not kept)"
       if [ "$streak" -gt 1 ]; then
         log "SKIPPED (lock busy, $streak in a row)"
       else
         log "SKIPPED (lock busy)"
       fi
       echo "$(ts) SKIPPED [$JOB]" > "$STATUS"
-      if [ "$streak" -ge "${SKIP_ALERT_AFTER:-2}" ]; then
+      if [ "$streak" -ge "$SKIP_ALERT_AFTER" ]; then
         notify_fail "cb_corpus ${JOB} skipped ${streak} runs in a row (lock busy)" \
           "$(grep -E 'START' "$LOG" 2>/dev/null | tail -n 1 | head -c 300)"
       fi
