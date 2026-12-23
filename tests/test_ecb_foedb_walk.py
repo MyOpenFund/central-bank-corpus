@@ -108,6 +108,17 @@ def test_one_night_walks_the_publications_db_once():
     assert ad.errors == []
 
 
+def test_a_nightly_sync_with_one_dated_since_walks_once():
+    # The nightly path: discover_all passes the same dated `since` to every
+    # type, so the second and third readers replay (since == kept since).
+    f = Fetcher()
+    ad = get_adapter("ecb", f)
+    got = list(ad.discover_all(scope=(DocType.C2, DocType.D1, DocType.D2),
+                               since=date(2026, 1, 1), native_only=True))
+    assert len(got) == 3 and f.walks() == 1 and f.chunks() == 2
+    assert ad.errors == []
+
+
 def test_a_stricter_since_replays_the_kept_walk():
     f = Fetcher()
     ad = get_adapter("ecb", f)

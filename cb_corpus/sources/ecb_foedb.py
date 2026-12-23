@@ -230,7 +230,9 @@ class PublicationsWalk:
     walks again and becomes the kept walk. A walk that raised, or whose reader
     stopped before its end, is never kept, so a blip is retried by the next
     reader exactly as before. Lives as long as its owner (one ECB adapter, i.e.
-    one bank in one round of `pipeline.run`): every round reads the live DB."""
+    one bank in one round of `pipeline.run`): every round reads the live DB.
+    Replayed records are the same dict objects for every reader: readers must
+    not mutate them."""
 
     def __init__(self) -> None:
         self._kept: Optional[tuple[Optional[date], list[dict]]] = None
@@ -245,6 +247,7 @@ class PublicationsWalk:
         if self._covers(since):
             yield from _until(self._kept[1], since)   # type: ignore[index]
             return
+        self._kept = None                    # never hold two walks at once
         got: list[dict] = []
         for rec in _walk_publications(fetcher, since):
             got.append(rec)
