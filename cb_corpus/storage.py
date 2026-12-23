@@ -85,6 +85,41 @@ def _temp_sibling(path: Path) -> Path:
     raise FileExistsError(f"no free temp name next to {path}")
 
 
+def _fsync_and_replace(tmp: Path, path: Path) -> None:
+    """os.replace(tmp, path) once tmp's bytes are on disk (TASK-86): a
+    rewrite must never swap in a file whose data a crash could lose. The
+    directory is fsync'ed too, best effort, so the rename itself survives."""
+    with tmp.open("rb") as fh:
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    try:
+        dfd = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dfd)
+    except OSError:
+        pass
+    finally:
+        os.close(dfd)
+
+
+def _save_torn(manifest: Path, fragment: bytes) -> Path:
+    """Keep a torn manifest fragment for forensics without overwriting an
+    earlier, different one (TASK-86): `<file>.torn` for the first,
+    `<file>.torn.<sha256[:12]>` for any other. The same fragment seen again
+    (a reader re-detecting it) is not written twice. Returns its path."""
+    first = manifest.with_name(manifest.name + ".torn")
+    if not first.exists() or first.read_bytes() == fragment:
+        target = first
+    else:
+        digest = hashlib.sha256(fragment).hexdigest()[:12]
+        target = manifest.with_name(f"{manifest.name}.torn.{digest}")
+    if not (target.exists() and target.read_bytes() == fragment):
+        target.write_bytes(fragment)
+    return target
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write `data` to `path` so that `path` holds either its previous
     content (or nothing) or ALL of `data` -- never a prefix (issue #21).
@@ -288,6 +323,45 @@ def _parse_row(line: bytes) -> dict:
     return row
 
 
+def _end_with_newline(path: Path) -> None:
+    """Under the bank's sidecar lock, before an append (TASK-86): make sure
+    `path` ends with a newline, so the new row never welds onto the end of a
+    torn one (an ENOSPC or a kill mid-append in THIS process, which no
+    reader has repaired yet). A last line that is a complete row missing
+    only its newline is kept (the newline is added); a fragment is saved
+    with _save_torn and cut off, as the readers' torn-tail repair does."""
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return
+    if size == 0:
+        return
+    with path.open("rb+") as fh:
+        fh.seek(-1, os.SEEK_END)
+        if fh.read(1) == b"\n":
+            return
+        fh.seek(0)
+        data = fh.read()
+        cut = data.rfind(b"\n") + 1
+        tail = data[cut:]
+        try:
+            _parse_row(tail.strip())
+            complete = True
+        except Exception:  # noqa: BLE001 - any parse failure: a fragment
+            complete = False
+        if complete:
+            fh.seek(0, os.SEEK_END)
+            fh.write(b"\n")
+        else:
+            torn = _save_torn(path, tail)
+            fh.truncate(cut)
+            print(f"[storage] WARNING: torn manifest tail cut before an append: {path} "
+                  f"truncated at byte offset {cut} (fragment saved to {torn})",
+                  file=sys.stderr, flush=True)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def _repair_torn_tail(f: Path, offset: int, *, expected_ino: int,
                       expected_size: int) -> list[dict]:
     """A malformed FINAL line, as seen by the caller's UNLOCKED first read, is
@@ -367,8 +441,7 @@ def _repair_torn_tail(f: Path, offset: int, *, expected_ino: int,
             try:
                 rows.append(_parse_row(stripped))
             except MALFORMED:
-                torn_path = f.with_name(f.name + ".torn")
-                torn_path.write_bytes(ln)
+                torn_path = _save_torn(f, ln)
                 fh.truncate(local_offset)
                 print(f"[storage] WARNING: torn manifest tail repaired: {f} "
                       f"truncated at byte offset {local_offset} "
@@ -483,7 +556,7 @@ def migrate_legacy_layout(cfg: Config) -> int:
         path = cfg.manifest_file(bank)
         tmp = path.with_suffix(".jsonl.tmp")
         tmp.write_text("\n".join(lines) + "\n")
-        os.replace(tmp, path)
+        _fsync_and_replace(tmp, path)
     os.replace(legacy, legacy.with_suffix(".jsonl.pre-split.bak"))
     print(f"[storage] split legacy manifest into {len(by_bank)} per-bank file(s) "
           f"under {cfg.manifest_dir}", file=sys.stderr, flush=True)
@@ -510,7 +583,7 @@ def _write_per_bank_unlocked(cfg: Config, rows: Iterable[dict]) -> int:
         with tmp.open("w") as fh:
             for row in brows:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        os.replace(tmp, path)
+        _fsync_and_replace(tmp, path)
     return n
 
 
@@ -548,8 +621,7 @@ def _read_rows_for_rewrite(f: Path) -> list[tuple[str, Optional[str]]]:
             row = _parse_row(stripped)
         except MALFORMED as exc:
             if i == last_content_idx:
-                torn_path = f.with_name(f.name + ".torn")
-                torn_path.write_bytes(ln)
+                torn_path = _save_torn(f, ln)
                 print(f"[storage] WARNING: torn manifest tail dropped during "
                       f"rewrite: {f} (fragment saved to {torn_path})",
                       file=sys.stderr, flush=True)
@@ -602,7 +674,7 @@ def apply_row_updates(cfg: Config, updates: Mapping[str, dict]) -> int:
                             replaced += 1
                         else:
                             fh.write(raw + "\n")
-                os.replace(tmp, path)
+                _fsync_and_replace(tmp, path)
         for did in sorted(bank_updates.keys() - seen):
             print(f"[storage] WARNING: apply_row_updates: doc_id {did!r} not "
                   f"found in {path.name}; update skipped",
@@ -666,7 +738,7 @@ def merge_rows_locked(cfg: Config, merges: Mapping[str, Mapping[str, object]]) -
                 with tmp.open("w") as fh:
                     for line in out:
                         fh.write(line + "\n")
-                os.replace(tmp, path)
+                _fsync_and_replace(tmp, path)
         changed_total += changed
     return changed_total
 
@@ -703,7 +775,7 @@ def remove_rows_locked(cfg: Config, doc_ids: Mapping[str, Iterable[str]]) -> int
                 with tmp.open("w") as fh:
                     for line in keep:
                         fh.write(line + "\n")
-                os.replace(tmp, path)
+                _fsync_and_replace(tmp, path)
         removed_total += removed
     return removed_total
 
@@ -862,8 +934,11 @@ class Storage:
         # and (c) apply_row_updates()'s read-merge-replace. A flock on the
         # data file itself would be unsound — os.replace swaps its inode.
         with _locked(path):
+            _end_with_newline(path)
             with path.open("a") as fh:
                 fh.write(line + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
 
     def rewrite_manifest(self, updates: Mapping[str, dict]) -> int:
         """Apply keyed row updates under the per-bank sidecar lock (see
@@ -1380,13 +1455,16 @@ class Storage:
 
         rec.sha256 = digest
         rec.local_path = self.cfg.stored_path(path)
+        # The row first, the in-memory index after (TASK-86): a failed
+        # append (ENOSPC) must not leave the index claiming a row the
+        # manifest does not hold, or the same run would skip the record.
+        self._append(rec)
         self._ids.add(rec.doc_id)
         self._hash_docid[digest] = rec.doc_id
         self._bank_by_id[rec.doc_id] = rec.bank_code
         self._urls.add(normalize_url(rec.document_url))
         if rec.source_url:
             self._source_urls.add(normalize_url(rec.source_url))
-        self._append(rec)
         self.quarantine.record_success(rec.document_url)
         return "saved"
 
@@ -1443,13 +1521,16 @@ class Storage:
             rec.html_path = self.cfg.stored_path(path)
         rec.sha256 = digest
         rec.local_path = self.cfg.stored_path(path)
+        # The row first, the in-memory index after (TASK-86): a failed
+        # append (ENOSPC) must not leave the index claiming a row the
+        # manifest does not hold, or the same run would skip the record.
+        self._append(rec)
         self._ids.add(rec.doc_id)
         self._hash_docid[digest] = rec.doc_id
         self._bank_by_id[rec.doc_id] = rec.bank_code
         self._urls.add(normalize_url(rec.document_url))
         if rec.source_url:
             self._source_urls.add(normalize_url(rec.source_url))
-        self._append(rec)
         # An externally-recovered doc registered here (no fetch at all) must
         # release its quarantine too — otherwise the nightly sync would keep
         # skipping a URL the corpus now actually has (recover-quarantine

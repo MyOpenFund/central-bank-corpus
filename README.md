@@ -107,7 +107,10 @@ no machine-translated or model-generated text.
   an egress proxy (Backlog follow-up).
 - **Storage / dedup** (`storage.py`) → **per-bank manifests** `data/manifest/<bank>.jsonl`
   (a legacy single `data/manifest.jsonl` is auto-split on first use); committed to git for
-  replayability. Dedup on `doc_id` (stable hash of bank+type+**url** — date-independent, so
+  replayability. Every append and every rewrite is fsynced before it counts; an append first
+  makes sure the file ends with a newline, so a row never welds onto a torn one (a fragment
+  left by a crash or a full disk in the same run is cut and kept as `<file>.torn`, a later
+  different one as `<file>.torn.<hash>`, never overwritten). Dedup on `doc_id` (stable hash of bank+type+**url** — date-independent, so
   correcting a date is a pure metadata update, no id churn), persisted `alt_urls`, and content
   `sha256`. **No domain guard** — discovery owns URL quality. A record whose bytes another
   row already owns (`skip:duplicate-content`) is remembered on that owning row (its URL into
