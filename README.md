@@ -622,7 +622,7 @@ cb_corpus/
     wayback.py       Wayback CDX recovery      -> dead-but-official PDFs/HTML
     recovery.py      uniform recovery-source abstraction
     ecb_pub.py       ECB per-section includes  -> A1/B1/C2/E1-E4/G2 (primary -> CDX fallback)
-    ecb_foedb.py     ECB foedb JSON DB         -> D1/D2 native
+    ecb_foedb.py     ECB foedb JSON DB         -> D1/D2/C2 native, one walk per bank per round
     fed_wp.py / boj_wp.py / boe_wp.py / buba_wp.py / bdf_wp.py / riksbank_wp.py
                      native working papers (us / jp / gb / de / fr / se); boe_wp also MPC minutes
   adapters/

@@ -409,7 +409,7 @@ def test_ecb_d1_d2_are_native_and_skip_known_urls(monkeypatch):
                   document_url="https://www.ecb.europa.eu/pub/pdf/scpops/ecb.op1.en.pdf"),
     ]
     monkeypatch.setattr(ecb_foedb, "discover_ecb_wp",
-                        lambda fetcher, since=None: iter(recs))
+                        lambda fetcher, since=None, walk=None: iter(recs))
     ad = ECBAdapter(get_bank("ecb"), fetcher=object())   # fetcher unused (patched)
 
     # routes to native foedb and filters by doc_type (D1 -> a,b ; not the RePEc path)

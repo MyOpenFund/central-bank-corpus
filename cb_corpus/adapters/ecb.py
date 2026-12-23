@@ -295,6 +295,13 @@ class ECBAdapter(BankAdapter):
         DocType.E4: [(1999, 12), (2015, 8)],
     }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # D1, D2 and C2 share one walk of the foedb publications DB per adapter
+        # (one per bank per round): the nightly sync used to read it 3 times.
+        from ..sources.ecb_foedb import PublicationsWalk
+        self._foedb_walk = PublicationsWalk()
+
     def _discover_native(self, doc_type: DocType,
                          since: Optional[date]) -> Iterator[DocRecord]:
         if doc_type in (DocType.D1, DocType.D2):
@@ -303,7 +310,7 @@ class ECBAdapter(BankAdapter):
             # until then base.py routes D1/D2 to RePEc. The migration command calls
             # discover_ecb_wp directly.
             from ..sources.ecb_foedb import discover_ecb_wp
-            yield from (r for r in discover_ecb_wp(self.fetcher, since)
+            yield from (r for r in discover_ecb_wp(self.fetcher, since, walk=self._foedb_walk)
                         if r.doc_type == doc_type)
         elif doc_type == DocType.A1:
             yield from self._discover_index(MOPO_INDEX, since, parse_decision_items,
@@ -319,7 +326,7 @@ class ECBAdapter(BankAdapter):
             yield from self._discover_blog(since)
         elif doc_type == DocType.C2:
             from ..sources.ecb_foedb import discover_ecb_interviews
-            yield from discover_ecb_interviews(self.fetcher, since)
+            yield from discover_ecb_interviews(self.fetcher, since, walk=self._foedb_walk)
 
     def _discover_index(self, index_url, since, parse_fn, doc_type, title_prefix
                         ) -> Iterator[DocRecord]:

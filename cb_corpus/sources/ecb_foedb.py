@@ -29,7 +29,7 @@ import math
 import re
 import sys
 from datetime import date, datetime
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 from zoneinfo import ZoneInfo
 
 from ..http import Fetcher
@@ -190,31 +190,88 @@ def _interview_to_doc(title: str, d: Optional[date], url: str) -> DocRecord:
     )
 
 
+def _until(records: Iterable[dict], since: Optional[date]) -> Iterator[dict]:
+    """`records` (foedb order: ``pub_timestamp`` descending) up to the first one
+    published before `since`; a record without a readable date never stops it."""
+    for rec in records:
+        if since is not None:
+            d = _record_date(rec.get("pub_timestamp"))
+            if d is not None and d < since:
+                return                           # rest of the archive is older
+        yield rec
+
+
+def _walk_publications(fetcher: Fetcher, since: Optional[date]) -> Iterator[dict]:
+    """Every record of the live publications DB, newest first, read chunk by
+    chunk and stopped at the first one older than `since` (no request for the
+    chunks after it). Network/schema errors propagate (fail loudly -- WP v3
+    decision 2026-06-12)."""
+    version, db_hash = parse_versions(json.loads(fetcher.get_text(f"{FOEDB_DB}/versions.json")))
+    base = f"{FOEDB_DB}/{version}/{db_hash}"
+    total, chunk_size, header = parse_metadata(
+        json.loads(fetcher.get_text(f"{base}/metadata.json")))
+    n_chunks = math.ceil(total / chunk_size) if chunk_size else 0
+
+    def chunks() -> Iterator[dict]:
+        for i in range(n_chunks):
+            flat = json.loads(fetcher.get_text(f"{base}/data/0/chunk_{i}.json"))
+            yield from chunk_records(flat, header)
+    yield from _until(chunks(), since)
+
+
+class PublicationsWalk:
+    """One walk of the publications DB shared by its readers (TASK-78).
+
+    D1, D2 (`discover_ecb_wp`) and C2 (`discover_ecb_interviews`) all read the
+    same DB; walking it once per type read it three times a night. A walk read
+    to its end is kept: a later `records(since)` that it covers (it walked from
+    `None`, or from a `since` no later than the new one) replays the kept
+    records with the same early-stop rule, without a request. Anything else
+    walks again and becomes the kept walk. A walk that raised, or whose reader
+    stopped before its end, is never kept, so a blip is retried by the next
+    reader exactly as before. Lives as long as its owner (one ECB adapter, i.e.
+    one bank in one round of `pipeline.run`): every round reads the live DB.
+    Replayed records are the same dict objects for every reader: readers must
+    not mutate them."""
+
+    def __init__(self) -> None:
+        self._kept: Optional[tuple[Optional[date], list[dict]]] = None
+
+    def _covers(self, since: Optional[date]) -> bool:
+        if self._kept is None:
+            return False
+        kept_since = self._kept[0]
+        return kept_since is None or (since is not None and since >= kept_since)
+
+    def records(self, fetcher: Fetcher, since: Optional[date]) -> Iterator[dict]:
+        if self._covers(since):
+            yield from _until(self._kept[1], since)   # type: ignore[index]
+            return
+        self._kept = None                    # never hold two walks at once
+        got: list[dict] = []
+        for rec in _walk_publications(fetcher, since):
+            got.append(rec)
+            yield rec
+        self._kept = (since, got)
+
+
 def discover_ecb_wp(fetcher: Fetcher,
-                    since: Optional[date] = None) -> Iterator[DocRecord]:
+                    since: Optional[date] = None,
+                    walk: Optional[PublicationsWalk] = None) -> Iterator[DocRecord]:
     """Yield ECB Working Papers (D1) and Occasional Papers (D2) from the foedb DB.
 
     Reads the live DB version, then walks every data chunk. Records are globally
     sorted by ``pub_timestamp`` descending, so with ``since`` we stop as soon as we
     reach an older publication (efficient incremental runs); without it the whole
     archive is yielded. Network/schema errors propagate (fail loudly — WP v3 decision
-    2026-06-12); there is deliberately no RePEc fallback.
+    2026-06-12); there is deliberately no RePEc fallback. With `walk`, the records
+    come from that shared walk (see PublicationsWalk).
     """
-    version, db_hash = parse_versions(json.loads(fetcher.get_text(f"{FOEDB_DB}/versions.json")))
-    base = f"{FOEDB_DB}/{version}/{db_hash}"
-    total, chunk_size, header = parse_metadata(
-        json.loads(fetcher.get_text(f"{base}/metadata.json")))
-    n_chunks = math.ceil(total / chunk_size) if chunk_size else 0
-    for i in range(n_chunks):
-        flat = json.loads(fetcher.get_text(f"{base}/data/0/chunk_{i}.json"))
-        for rec in chunk_records(flat, header):
-            if since is not None:
-                d = _record_date(rec.get("pub_timestamp"))
-                if d is not None and d < since:
-                    return                       # rest of the archive is older
-            doc = _record_to_doc(rec)
-            if doc is not None:
-                yield doc
+    recs = walk.records(fetcher, since) if walk is not None else _walk_publications(fetcher, since)
+    for rec in recs:
+        doc = _record_to_doc(rec)
+        if doc is not None:
+            yield doc
 
 
 _INTERVIEW_TYPE_NAME = "ECB Interview"
@@ -258,35 +315,27 @@ def interview_from_record(rec: dict, type_id: int):
 
 
 def discover_ecb_interviews(fetcher: Fetcher,
-                            since: Optional[date] = None) -> Iterator[DocRecord]:
+                            since: Optional[date] = None,
+                            walk: Optional[PublicationsWalk] = None) -> Iterator[DocRecord]:
     """Yield ECB interviews/op-eds (C2) from the live foedb DB.
 
     Same walk as `discover_ecb_wp` (global pub_timestamp DESC -> early stop on
-    `since`). Non-English-only interviews are excluded by policy, counted, and
-    reported on stderr -- a documented exclusion, never a silent one."""
+    `since`; with `walk`, the shared one). Non-English-only interviews are
+    excluded by policy, counted, and reported on stderr -- a documented
+    exclusion, never a silent one."""
     type_id = resolve_interview_type_id(fetcher)
-    version, db_hash = parse_versions(json.loads(fetcher.get_text(f"{FOEDB_DB}/versions.json")))
-    base = f"{FOEDB_DB}/{version}/{db_hash}"
-    total, chunk_size, header = parse_metadata(
-        json.loads(fetcher.get_text(f"{base}/metadata.json")))
-    n_chunks = math.ceil(total / chunk_size) if chunk_size else 0
+    recs = walk.records(fetcher, since) if walk is not None else _walk_publications(fetcher, since)
     skipped_non_en = 0
     try:
-        for i in range(n_chunks):
-            flat = json.loads(fetcher.get_text(f"{base}/data/0/chunk_{i}.json"))
-            for rec in chunk_records(flat, header):
-                if since is not None:
-                    d = _record_date(rec.get("pub_timestamp"))
-                    if d is not None and d < since:
-                        return
-                got = interview_from_record(rec, type_id)
-                if got is _SKIP_NON_EN:
-                    skipped_non_en += 1
-                    continue
-                if got is None:
-                    continue
-                title, d, url = got
-                yield _interview_to_doc(title, d, url)
+        for rec in recs:
+            got = interview_from_record(rec, type_id)
+            if got is _SKIP_NON_EN:
+                skipped_non_en += 1
+                continue
+            if got is None:
+                continue
+            title, d, url = got
+            yield _interview_to_doc(title, d, url)
     finally:
         if skipped_non_en:
             print(f"[ecb-c2] {skipped_non_en} non-English-only interview(s) excluded"

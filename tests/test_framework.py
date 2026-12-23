@@ -990,7 +990,7 @@ def test_ecb_c2_native_and_reached_by_discover_all(monkeypatch):
                   date_precision="day"),
     ]
     monkeypatch.setattr(ecb_foedb, "discover_ecb_interviews",
-                        lambda fetcher, since=None: iter(recs))
+                        lambda fetcher, since=None, walk=None: iter(recs))
 
     a = ECBAdapter(get_bank("ecb"), fetcher=object())   # fetcher unused (patched)
     assert DocType.C2 in a.supported_types()
