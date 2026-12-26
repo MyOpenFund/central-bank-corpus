@@ -61,7 +61,7 @@ def _codec(name: bytes) -> Optional[str]:
     label = _ALIASES.get(label, label)
     try:
         info = codecs.lookup(label)
-    except LookupError:
+    except (LookupError, ValueError):  # ValueError: a NUL in the name
         return None
     codec = info.name
     if codec == "utf-8-sig":
@@ -101,10 +101,9 @@ def decode_text(body: bytes) -> str:
 
     In order: a BOM; strict UTF-8 (valid UTF-8 wins over a stale meta tag);
     UTF-8 with U+FFFD for the stray bytes when the page looks like UTF-8:
-    it declares UTF-8 and holds at least one valid multi-byte sequence, or it
-    declares nothing and holds at least as many valid multi-byte sequences as
-    stray bytes, or (whatever it declares) the stray bytes are at most a
-    quarter of its non-ASCII bytes; the page's own declaration (XML
+    the stray bytes are at most a quarter of its non-ASCII bytes (whatever it
+    declares), or it declares UTF-8 or nothing and holds at least as many
+    valid multi-byte sequences as stray bytes (and at least one); the page's own declaration (XML
     `encoding=`, `<meta charset>`, http-equiv Content-Type), read the browser
     way (Latin-1 as cp1252, Shift_JIS as cp932, ...; a name that is not a text
     encoding is ignored); then cp1252."""
@@ -125,7 +124,7 @@ def decode_text(body: bytes) -> str:
     stray = sum(1 for ch in escaped if "\udc80" <= ch <= "\udcff")
     valid = sum(1 for ch in escaped if ord(ch) > 127) - stray
     declared = _declared(body)
-    if valid and (declared == "utf-8" or (declared is None and valid >= stray)):
+    if valid and valid >= stray and declared in (None, "utf-8"):
         return as_utf8
     if declared and declared != "utf-8":
         try:

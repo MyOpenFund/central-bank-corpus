@@ -88,7 +88,8 @@ fi
 CATALOG_TIMEOUT="${CATALOG_TIMEOUT:-21600}"
 if [ "$JOB" = "sync" ]; then
   case "$CATALOG_TIMEOUT" in
-    *[!0-9]*|'') bad_timeout=1 ;;
+    # more than 9 digits would wrap in shell arithmetic (TASK-185)
+    *[!0-9]*|''|??????????*) bad_timeout=1 ;;
     *) if [ "$((10#$CATALOG_TIMEOUT))" -eq 0 ]; then bad_timeout=1; else bad_timeout=0; fi ;;
   esac
   if [ "$bad_timeout" -eq 1 ]; then
@@ -114,7 +115,7 @@ esac
 # dead link must not hold it. A positive integer, else the default (logged).
 AUTOCOMMIT_TIMEOUT="${AUTOCOMMIT_TIMEOUT:-1800}"
 case "$AUTOCOMMIT_TIMEOUT" in
-  *[!0-9]*|'') log "WARNING: invalid AUTOCOMMIT_TIMEOUT=${AUTOCOMMIT_TIMEOUT}, using 1800"
+  *[!0-9]*|''|??????????*) log "WARNING: invalid AUTOCOMMIT_TIMEOUT=${AUTOCOMMIT_TIMEOUT}, using 1800"
                AUTOCOMMIT_TIMEOUT=1800 ;;
   *) if [ "$((10#$AUTOCOMMIT_TIMEOUT))" -eq 0 ]; then
        log "WARNING: invalid AUTOCOMMIT_TIMEOUT=${AUTOCOMMIT_TIMEOUT}, using 1800"; AUTOCOMMIT_TIMEOUT=1800
@@ -335,10 +336,13 @@ if run_job "$@"; then
   # autocommit to push, so skip it: no gratuitous Sunday clone and no
   # AUTOCOMMIT-FAILED noise surface for a job with no state to commit.
   if [ "${AUTOCOMMIT:-1}" = "1" ] && [ "$JOB" != "cadence" ]; then
-    ac_rc=0
+    ac_rc=0 ac_started=$SECONDS
     timeout -k 60 "$AUTOCOMMIT_TIMEOUT" "${AUTOCOMMIT_BIN:-/app/deploy/autocommit.sh}" "$JOB" \
       >> "$LOG" 2>&1 || ac_rc=$?
-    if [ "$ac_rc" -eq 124 ]; then
+    # 124: SIGTERM at the timeout; 137 after it: timeout's own SIGKILL 60 s
+    # later (an earlier SIGKILL, the OOM killer, is a plain failure).
+    if [ "$ac_rc" -eq 124 ] || { [ "$ac_rc" -eq 137 ] \
+         && [ $((SECONDS - ac_started)) -ge "$AUTOCOMMIT_TIMEOUT" ]; }; then
       log "AUTOCOMMIT TIMEOUT after ${AUTOCOMMIT_TIMEOUT}s (local state intact, will retry on next run)"
     elif [ "$ac_rc" -ne 0 ]; then
       log "AUTOCOMMIT FAILED (local state intact, will retry on next run)"

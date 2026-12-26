@@ -158,3 +158,13 @@ def test_decode_text_never_raises_on_random_bytes():
     for _ in range(2000):
         body = rng.choice(heads) + bytes(rng.randrange(256) for _ in range(rng.randrange(64)))
         assert isinstance(decode_text(body), str)
+
+
+def test_a_nul_in_the_declared_charset_does_not_raise():
+    assert isinstance(decode_text(b'<meta charset="a\x00b">\xe9\xc3\xa9\xff\xff\xff'), str)
+
+
+def test_a_latin1_page_mislabelled_utf8_with_one_accidental_pair_stays_latin1():
+    # "\xc9\xbb" (cp1252 "É»") is a valid UTF-8 pair by accident; three stray bytes
+    body = b'<meta charset="utf-8"><p>PR\xc9\xbb \xe0 c\xf4t\xe9</p>'
+    assert "à côté" in decode_text(body)
