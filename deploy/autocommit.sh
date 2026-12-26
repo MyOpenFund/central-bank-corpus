@@ -39,7 +39,10 @@ if [ -f "$KEY" ]; then
   KEY="$TMP/deploy_key"
 fi
 
-export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts"
+# Timeouts (TASK-185): a link that never connects, or dies mid-push, ends ssh
+# (and the git command) within about two minutes instead of holding the job
+# lock for good. run-job.sh also bounds the whole script (AUTOCOMMIT_TIMEOUT).
+export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
 
 # --depth 1: sufficient to stack a state commit (ignored for a local test
 # remote — no effect).

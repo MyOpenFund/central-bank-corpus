@@ -510,4 +510,27 @@ grep -q "skipped 3 runs in a row" "$CURL_LOG" || fail "the third skip must alert
 wait "$HOLDER"
 unset DISCOVER_BANKS NTFY_URL CURL_LOG SKIP_ALERT_AFTER
 
+# T22 — a hung autocommit (git over a dead ssh link) is bounded by
+# AUTOCOMMIT_TIMEOUT (TASK-185): the lock is freed, the sync keeps its OK
+# verdict and exit 0, the timeout is logged; a malformed value warns and uses
+# the default.
+newdir; export AUTOCOMMIT=1 DISCOVER_BANKS="us" AUTOCOMMIT_TIMEOUT=1
+printf '#!/bin/bash\nsleep 30\n' > "$D/ac_hang.sh"
+chmod +x "$D/ac_hang.sh"; export AUTOCOMMIT_BIN="$D/ac_hang.sh"
+START=$(date +%s)
+/app/deploy/run-job.sh sync || fail "a timed-out autocommit must not fail the sync"
+END=$(date +%s)
+[ $((END - START)) -lt 20 ] || fail "autocommit was not killed by AUTOCOMMIT_TIMEOUT"
+grep -q "AUTOCOMMIT TIMEOUT after 1s (local state intact" "$D/reports/nas_runs.log" \
+  || fail "autocommit timeout not logged"
+grep -q "OK 1/1 \[sync\]" "$D/reports/last_run_status" || fail "status must stay OK after an autocommit timeout"
+( exec 9>"$D/.cb.lock"; flock -n 9 ) || fail "lock still held after the autocommit timeout"
+newdir; export AUTOCOMMIT_TIMEOUT=abc
+printf '#!/bin/bash\nexit 0\n' > "$D/ac_ok.sh"
+chmod +x "$D/ac_ok.sh"; export AUTOCOMMIT_BIN="$D/ac_ok.sh"
+/app/deploy/run-job.sh sync || fail "a malformed AUTOCOMMIT_TIMEOUT must not fail the sync"
+grep -q "WARNING: invalid AUTOCOMMIT_TIMEOUT=abc, using 1800" "$D/reports/nas_runs.log" \
+  || fail "malformed AUTOCOMMIT_TIMEOUT not warned"
+unset AUTOCOMMIT_BIN AUTOCOMMIT_TIMEOUT DISCOVER_BANKS; export AUTOCOMMIT=0
+
 echo "RUN_JOB_TIMEOUT_OK"

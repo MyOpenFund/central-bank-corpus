@@ -113,3 +113,48 @@ def test_http_equiv_with_content_first():
     body = (b'<meta content="text/html; charset=windows-1252" http-equiv="Content-Type">'
             b'<p>\x93Z\xfcrich\x94</p>')
     assert "\u201cZürich\u201d" in decode_text(body)
+
+
+# TASK-185 (review 12-23, m1): an English page with one good accented letter
+# and one stray cp1252 byte used to fall to cp1252, turning "é" into "Ã©".
+_M1_BODY = ("<title>Rapport sur la politique monétaire</title><p>the Bank".encode()
+            + b"\x92s view</p>")
+
+
+def test_a_page_declaring_utf8_with_a_stray_byte_keeps_its_accents():
+    text = decode_text(b'<meta charset="utf-8">' + _M1_BODY)
+    assert "monétaire" in text and "\ufffd" in text
+
+
+def test_an_undeclared_mostly_utf8_page_with_a_stray_byte_keeps_its_accents():
+    text = decode_text(_M1_BODY)
+    assert "monétaire" in text and "\ufffd" in text
+
+
+def test_an_undeclared_latin1_page_with_one_accidental_utf8_pair_stays_latin1():
+    # "\xc9\xa9" is a valid UTF-8 pair by accident; four Latin-1 letters say otherwise
+    body = b"<p>\xe9t\xe9 \xe0 Z\xfcrich \xc9\xa9</p>"
+    assert "été à Zürich" in decode_text(body)
+
+
+# TASK-185 (review 12-23, m2): a declared name that is not a text encoding
+# made the decode raise (hex, base64, zlib...) or rewrite the text (utf-7,
+# unicode_escape). Whatever a page declares, decode_text never raises.
+@pytest.mark.parametrize("label", [
+    "hex", "base64", "zlib", "bz2", "uu", "quopri", "rot13", "undefined", "idna",
+    "punycode", "utf-7", "unicode_escape", "raw_unicode_escape", "utf-8-sig",
+])
+def test_a_declared_codec_that_is_not_a_text_encoding_falls_back_to_cp1252(label):
+    body = f'<meta charset="{label}"><p>'.encode() + b"Z\xfcrich +ADw-script+AD4- \\u0041</p>"
+    text = decode_text(body)
+    assert "Zürich +ADw-script+AD4- \\u0041" in text
+
+
+def test_decode_text_never_raises_on_random_bytes():
+    import random
+    rng = random.Random(185)
+    heads = [b'<meta charset="%s">' % n.encode() for n in
+             ("utf-8", "iso-8859-2", "shift_jis", "hex", "utf-16", "gb2312", "euc-kr", "")]
+    for _ in range(2000):
+        body = rng.choice(heads) + bytes(rng.randrange(256) for _ in range(rng.randrange(64)))
+        assert isinstance(decode_text(body), str)

@@ -99,3 +99,42 @@ def test_deploy_files_hold_no_personal_address():
                 if addr not in _ALLOWED_ADDRESSES and addr != "git@github.com":  # ssh remote URL
                     found.setdefault(addr, []).append(path.name)
     assert found == {}
+
+
+def test_ssh_is_bounded_by_connect_and_keepalive_timeouts(tmp_path):
+    """TASK-185 (review 12-23, I1): `git clone/pull/push` over ssh had no
+    timeout, so a dead link could hold the job lock for days. The ssh command
+    git runs carries a connect timeout and keepalives."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "ssh").write_text('#!/bin/bash\necho "$@" >> "$SSH_LOG"\nexit 1\n')
+    (fake / "ssh").chmod(0o755)
+    log = tmp_path / "ssh.log"
+    (tmp_path / "volume" / "manifest").mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        CB_DATA_DIR=str(tmp_path / "volume"),
+        STATE_REPO_URL="ssh://git@example.invalid/state.git",
+        GIT_SSH_KEY="/dev/null",
+        PATH=f"{fake}{os.pathsep}{env.get('PATH', '')}",
+        HOME=str(tmp_path),
+        GIT_CONFIG_NOSYSTEM="1",
+        SSH_LOG=str(log),
+    )
+    r = subprocess.run(["bash", str(SCRIPT), "sync"], env=env,
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    args = log.read_text()
+    assert "ConnectTimeout=" in args
+    assert "ServerAliveInterval=" in args
+    assert "ServerAliveCountMax=" in args
+
+
+def test_supercronic_starts_every_tick_so_a_wedged_sync_is_seen():
+    """TASK-185 (review 12-23, I1): without -overlapping, supercronic drops
+    the ticks of a crontab line whose previous run still goes, so a wedged
+    weekday sync never logged SKIPPED and the alert came 8 to 13 days late.
+    With it, each tick runs run-job.sh, whose `flock -n` logs the skip."""
+    entry = (SCRIPT.parent / "entrypoint.sh").read_text()
+    cmd = [ln for ln in entry.splitlines() if ln.startswith("exec supercronic")]
+    assert len(cmd) == 1 and " -overlapping" in cmd[0]

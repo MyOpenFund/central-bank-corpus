@@ -83,7 +83,8 @@ fi
 
 # Same cheap fail for CATALOG_TIMEOUT (TASK-86): the wall-clock bound of each
 # catalog phase (bis-sitemap, repec), in seconds, default 6 h. A hung phase
-# used to hold the lock for good, and every later sync only logged SKIPPED.
+# used to hold the lock for good, and every later sync only logged SKIPPED
+# (every one since supercronic runs with -overlapping, TASK-185).
 CATALOG_TIMEOUT="${CATALOG_TIMEOUT:-21600}"
 if [ "$JOB" = "sync" ]; then
   case "$CATALOG_TIMEOUT" in
@@ -107,6 +108,17 @@ case "$SKIP_ALERT_AFTER" in
   *) if [ "$((10#$SKIP_ALERT_AFTER))" -eq 0 ]; then
        log "WARNING: invalid SKIP_ALERT_AFTER=${SKIP_ALERT_AFTER}, using 2"; SKIP_ALERT_AFTER=2
      else SKIP_ALERT_AFTER=$((10#$SKIP_ALERT_AFTER)); fi ;;
+esac
+# AUTOCOMMIT_TIMEOUT (TASK-185): wall-clock bound of autocommit.sh (git clone,
+# pull, push over ssh), seconds, default 1800. It runs under the lock, so a
+# dead link must not hold it. A positive integer, else the default (logged).
+AUTOCOMMIT_TIMEOUT="${AUTOCOMMIT_TIMEOUT:-1800}"
+case "$AUTOCOMMIT_TIMEOUT" in
+  *[!0-9]*|'') log "WARNING: invalid AUTOCOMMIT_TIMEOUT=${AUTOCOMMIT_TIMEOUT}, using 1800"
+               AUTOCOMMIT_TIMEOUT=1800 ;;
+  *) if [ "$((10#$AUTOCOMMIT_TIMEOUT))" -eq 0 ]; then
+       log "WARNING: invalid AUTOCOMMIT_TIMEOUT=${AUTOCOMMIT_TIMEOUT}, using 1800"; AUTOCOMMIT_TIMEOUT=1800
+     else AUTOCOMMIT_TIMEOUT=$((10#$AUTOCOMMIT_TIMEOUT)); fi ;;
 esac
 
 # ---- discover: parallel per-bank fan-out ------------------------------------
@@ -323,8 +335,14 @@ if run_job "$@"; then
   # autocommit to push, so skip it: no gratuitous Sunday clone and no
   # AUTOCOMMIT-FAILED noise surface for a job with no state to commit.
   if [ "${AUTOCOMMIT:-1}" = "1" ] && [ "$JOB" != "cadence" ]; then
-    "${AUTOCOMMIT_BIN:-/app/deploy/autocommit.sh}" "$JOB" >> "$LOG" 2>&1 \
-      || log "AUTOCOMMIT FAILED (local state intact, will retry on next run)"
+    ac_rc=0
+    timeout -k 60 "$AUTOCOMMIT_TIMEOUT" "${AUTOCOMMIT_BIN:-/app/deploy/autocommit.sh}" "$JOB" \
+      >> "$LOG" 2>&1 || ac_rc=$?
+    if [ "$ac_rc" -eq 124 ]; then
+      log "AUTOCOMMIT TIMEOUT after ${AUTOCOMMIT_TIMEOUT}s (local state intact, will retry on next run)"
+    elif [ "$ac_rc" -ne 0 ]; then
+      log "AUTOCOMMIT FAILED (local state intact, will retry on next run)"
+    fi
   fi
   exit 0
 else

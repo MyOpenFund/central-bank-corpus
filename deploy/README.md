@@ -76,7 +76,15 @@ value fails the job before the lock), `SKIP_ALERT_AFTER` (consecutive `SKIPPED
 (lock busy)` syncs that send an ntfy alert, default 2; a sync that gets the lock
 resets the count, kept in `data/reports/.skipped_streak`; a multi-day campaign
 holding the lock therefore alerts every night from the second skipped sync, and
-the alert's body names the job that holds the lock). A python killed by SIGKILL
+the alert's body names the job that holds the lock; supercronic runs with
+`-overlapping`, so a tick of a line whose previous run is still going starts
+`run-job.sh` anyway, and a wedged Monday–Saturday sync is seen as `SKIPPED` from
+the next night instead of the next Sunday), `AUTOCOMMIT_TIMEOUT` (seconds for
+`autocommit.sh`, the git clone/pull/push of the state, default 1800: a hung push
+is killed and logged `AUTOCOMMIT TIMEOUT after <n>s`, the job keeps its verdict
+and the push is retried at the next run; ssh itself gives up on a link that does
+not connect in 30 s or stops answering for 2 min; a malformed value is logged
+and replaced by the default). A python killed by SIGKILL
 before the timeout (the OOM killer) is logged `<phase> KILLED`, not `TIMEOUT`.
 
 `SYNC_WINDOW_DAYS` (e.g. `"90"`) bounds the nightly catalog phase to a
