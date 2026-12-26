@@ -12,6 +12,12 @@ python -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version" \
 python -m cb_corpus list-banks | grep -q "ecb" || { echo "FAIL: list-banks"; exit 1; }
 [ "$HOME" = "/tmp" ] || { echo "FAIL: HOME != /tmp"; exit 1; }
 bash -n /app/deploy/entrypoint.sh || { echo "FAIL: entrypoint syntax"; exit 1; }
+# The image's supercronic accepts the entrypoint's flags (-overlapping, TASK-185).
+SC_FLAGS=$(sed -n 's|^exec supercronic \(.*\) /app/deploy/crontab$|\1|p' /app/deploy/entrypoint.sh)
+[ -n "$SC_FLAGS" ] || { echo "FAIL: supercronic line not found in entrypoint"; exit 1; }
+# shellcheck disable=SC2086
+supercronic $SC_FLAGS -test /app/deploy/crontab >/dev/null 2>&1 \
+  || { echo "FAIL: supercronic refuses '$SC_FLAGS'"; exit 1; }
 
 # Registry-vs-filter: run-job.sh's resolve_banks() (DISCOVER_BANKS=all) filters
 # `list-banks` output with an awk program to drop the blank line + "N banks"

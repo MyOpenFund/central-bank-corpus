@@ -447,7 +447,7 @@ unset PY_HANG_MATCH CATALOG_TIMEOUT
 
 # T20c — CATALOG_TIMEOUT must be a positive integer ("0"/"00" = no timeout for
 # `timeout`, refused too): rc 2 before any phase, logged.
-for bad in soon 0 00; do
+for bad in soon 0 00 1234567890; do
   newdir; export CATALOG_TIMEOUT="$bad"
   set +e; /app/deploy/run-job.sh sync; rc=$?; set -e
   [ "$rc" -eq 2 ] || fail "CATALOG_TIMEOUT=$bad must exit 2 (got $rc)"
@@ -509,5 +509,41 @@ if [ -f "$CURL_LOG" ]; then fail "two skips must not alert with SKIP_ALERT_AFTER
 grep -q "skipped 3 runs in a row" "$CURL_LOG" || fail "the third skip must alert with SKIP_ALERT_AFTER=3"
 wait "$HOLDER"
 unset DISCOVER_BANKS NTFY_URL CURL_LOG SKIP_ALERT_AFTER
+
+# T22 — a hung autocommit (git over a dead ssh link) is bounded by
+# AUTOCOMMIT_TIMEOUT (TASK-185): the lock is freed, the sync keeps its OK
+# verdict and exit 0, the timeout is logged; a malformed value warns and uses
+# the default.
+newdir; export AUTOCOMMIT=1 DISCOVER_BANKS="us" AUTOCOMMIT_TIMEOUT=1
+printf '#!/bin/bash\nsleep 30\n' > "$D/ac_hang.sh"
+chmod +x "$D/ac_hang.sh"; export AUTOCOMMIT_BIN="$D/ac_hang.sh"
+START=$(date +%s)
+/app/deploy/run-job.sh sync || fail "a timed-out autocommit must not fail the sync"
+END=$(date +%s)
+[ $((END - START)) -lt 20 ] || fail "autocommit was not killed by AUTOCOMMIT_TIMEOUT"
+grep -q "AUTOCOMMIT TIMEOUT after 1s (local state intact" "$D/reports/nas_runs.log" \
+  || fail "autocommit timeout not logged"
+grep -q "OK 1/1 \[sync\]" "$D/reports/last_run_status" || fail "status must stay OK after an autocommit timeout"
+( exec 9>"$D/.cb.lock"; flock -n 9 ) || fail "lock still held after the autocommit timeout"
+newdir; export AUTOCOMMIT_TIMEOUT=abc
+printf '#!/bin/bash\nexit 0\n' > "$D/ac_ok.sh"
+chmod +x "$D/ac_ok.sh"; export AUTOCOMMIT_BIN="$D/ac_ok.sh"
+/app/deploy/run-job.sh sync || fail "a malformed AUTOCOMMIT_TIMEOUT must not fail the sync"
+grep -q "WARNING: invalid AUTOCOMMIT_TIMEOUT=abc, using 1800" "$D/reports/nas_runs.log" \
+  || fail "malformed AUTOCOMMIT_TIMEOUT not warned"
+# more than 9 digits would wrap in shell arithmetic: refused the same way
+newdir; export AUTOCOMMIT_TIMEOUT=12345678901234567890
+/app/deploy/run-job.sh sync || fail "an overflowing AUTOCOMMIT_TIMEOUT must not fail the sync"
+grep -q "WARNING: invalid AUTOCOMMIT_TIMEOUT=12345678901234567890, using 1800" "$D/reports/nas_runs.log" \
+  || fail "overflowing AUTOCOMMIT_TIMEOUT not warned"
+if grep -q "AUTOCOMMIT FAILED" "$D/reports/nas_runs.log"; then fail "autocommit must run with the default"; fi
+# a SIGKILL well before the timeout (OOM killer) is a failure, not a timeout
+newdir; export AUTOCOMMIT_TIMEOUT=600
+printf '#!/bin/bash\nkill -9 $$\n' > "$D/ac_kill.sh"
+chmod +x "$D/ac_kill.sh"; export AUTOCOMMIT_BIN="$D/ac_kill.sh"
+/app/deploy/run-job.sh sync || fail "a killed autocommit must not fail the sync"
+grep -q "AUTOCOMMIT FAILED" "$D/reports/nas_runs.log" || fail "an early SIGKILL must log AUTOCOMMIT FAILED"
+if grep -q "AUTOCOMMIT TIMEOUT" "$D/reports/nas_runs.log"; then fail "an early SIGKILL is not a timeout"; fi
+unset AUTOCOMMIT_BIN AUTOCOMMIT_TIMEOUT DISCOVER_BANKS; export AUTOCOMMIT=0
 
 echo "RUN_JOB_TIMEOUT_OK"

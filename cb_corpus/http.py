@@ -44,6 +44,10 @@ _ALIASES = {
     "x-gbk": "gb18030", "euc-kr": "cp949", "x-euc-jp": "euc_jp", "windows-874": "cp874",
     "iso-8859-8-i": "iso8859_8", "iso-8859-9": "cp1254", "tis-620": "cp874",
 }
+#: Text codecs Python knows that no web page is written in.
+_NOT_PAGE_CODECS = frozenset({
+    "utf-7", "unicode-escape", "raw-unicode-escape", "idna", "punycode", "undefined",
+})
 
 
 def _codec(name: bytes) -> Optional[str]:
@@ -56,10 +60,19 @@ def _codec(name: bytes) -> Optional[str]:
         return None
     label = _ALIASES.get(label, label)
     try:
-        codec = codecs.lookup(label).name
-    except LookupError:
+        info = codecs.lookup(label)
+    except (LookupError, ValueError):  # ValueError: a NUL in the name
         return None
-    return None if codec.startswith(("utf-16", "utf-32")) else codec
+    codec = info.name
+    if codec == "utf-8-sig":
+        return "utf-8"
+    # Only real text encodings: `hex`, `base64`, `zlib`... are bytes-to-bytes
+    # and raise on decode; `utf-7` and the escape codecs rewrite the text
+    # (`+ADw-` becomes `<`); `idna`/`punycode` are for host names.
+    if (not getattr(info, "_is_text_encoding", True) or codec in _NOT_PAGE_CODECS
+            or codec.startswith(("utf-16", "utf-32"))):
+        return None
+    return codec
 
 
 def _declared(body: bytes) -> Optional[str]:
@@ -84,14 +97,16 @@ def _declared(body: bytes) -> Optional[str]:
 
 def decode_text(body: bytes) -> str:
     """Decode a fetched page (TASK-86; it used to be UTF-8 with replacement
-    whatever the page was, so a Latin-1 page read "Z\ufffdrich").
+    whatever the page was, so a Latin-1 page read "Z\ufffdrich"). Never raises.
 
     In order: a BOM; strict UTF-8 (valid UTF-8 wins over a stale meta tag);
-    mostly UTF-8 (U+FFFD for at most a quarter of the non-ASCII bytes: a UTF-8
-    page with a few stray bytes stays UTF-8, U+FFFD for those bytes only);
-    the page's own declaration (XML `encoding=`, `<meta charset>`,
-    http-equiv Content-Type), read the browser way (Latin-1 as cp1252,
-    Shift_JIS as cp932, ...); then cp1252."""
+    UTF-8 with U+FFFD for the stray bytes when the page looks like UTF-8:
+    the stray bytes are at most a quarter of its non-ASCII bytes (whatever it
+    declares), or it declares UTF-8 or nothing and holds at least as many
+    valid multi-byte sequences as stray bytes (and at least one); the page's own declaration (XML
+    `encoding=`, `<meta charset>`, http-equiv Content-Type), read the browser
+    way (Latin-1 as cp1252, Shift_JIS as cp932, ...; a name that is not a text
+    encoding is ignored); then cp1252."""
     for bom, codec in _BOMS:
         if body.startswith(bom):
             return body[len(bom):].decode(codec, errors="replace")
@@ -103,9 +118,19 @@ def decode_text(body: bytes) -> str:
     high = len(body) - len(body.translate(None, _HIGH_BYTES))
     if as_utf8.count("\ufffd") * 4 <= high:
         return as_utf8
+    # surrogateescape: one U+DC80..U+DCFF per stray byte, every other
+    # non-ASCII character is a valid multi-byte sequence.
+    escaped = body.decode("utf-8", errors="surrogateescape")
+    stray = sum(1 for ch in escaped if "\udc80" <= ch <= "\udcff")
+    valid = sum(1 for ch in escaped if ord(ch) > 127) - stray
     declared = _declared(body)
+    if valid and valid >= stray and declared in (None, "utf-8"):
+        return as_utf8
     if declared and declared != "utf-8":
-        return body.decode(declared, errors="replace")
+        try:
+            return body.decode(declared, errors="replace")
+        except Exception:  # noqa: BLE001 - any codec failure falls to cp1252
+            pass
     return body.decode("cp1252", errors="replace")
 
 
