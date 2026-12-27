@@ -86,7 +86,8 @@ def hook(monkeypatch):
 
 
 def git(root, *args):
-    return subprocess.run(["git", "-C", str(root), "-c", "commit.gpgsign=false", *args],
+    return subprocess.run(["git", "-C", str(root), "-c", "commit.gpgsign=false",
+                           "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
                           check=True, capture_output=True, text=True).stdout.strip()
 
 

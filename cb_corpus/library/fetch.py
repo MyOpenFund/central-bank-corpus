@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Optional
+from urllib.parse import urlsplit
 
 from ..pdfcheck import EOF_WINDOW, MAGIC_WINDOW, has_pdf_magic, pdf_problem
 from .listfile import Document, as_dict, is_pdf_link, period
@@ -27,6 +28,9 @@ from .polite import (Answer, FetchFailed, Gone, HostStopped, Politeness, PoliteC
 INDEX = "index.jsonl"
 MIN_PDF_BYTES = 1024
 _TITLE_CHARS = 60
+#: Where sites send the links of pages they removed: never a document.
+_NOT_A_DOCUMENT = frozenset({"", "index", "default", "home", "error", "404", "notfound",
+                             "not-found", "pagenotfound", "page-not-found"})
 _PACKAGE = Path(__file__).resolve().parents[1]
 
 
@@ -122,7 +126,8 @@ class _Folder:
         os.replace(answer.path, path)
         same = None if doc.stored_as_page or not doc.sha256 else answer.sha256 == doc.sha256
         line = {**as_dict(doc), "sha256": answer.sha256, "file": name, "got": got,
-                "bytes": answer.size, "url_used": answer.url, "same_as_listed": same,
+                "bytes": answer.size, "url_used": answer.url,
+                "redirected": answer.moved, "same_as_listed": same,
                 "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         text = json.dumps(line, ensure_ascii=False) + "\n"
         with self.index.open("ab") as fh:
@@ -132,6 +137,12 @@ class _Folder:
         self._newline_first = False
         self._held[doc.doc_id] = (name, answer.size)
         return path
+
+
+def _front_page(url: str) -> bool:
+    """A home, section or error page, by the last part of its path."""
+    name = urlsplit(url).path.rsplit("/", 1)[-1].lower()
+    return name.split(".", 1)[0] in _NOT_A_DOCUMENT
 
 
 # -- one document -----------------------------------------------------------
@@ -149,6 +160,8 @@ def _check(doc: Document, answer: Answer) -> tuple[str, str]:
             or head.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html")))
     if html:
         if doc.stored_as_page and not is_pdf_link(answer.asked):
+            if answer.moved and _front_page(answer.url):
+                return "", f"the page is gone, the site sends to {answer.url}"
             return ("html", "") if head.strip() else ("", "empty page")
         return "", f"a web page, not the document: {answer.url}"
     if doc.format not in ("pdf", "html") and answer.size:
@@ -169,7 +182,8 @@ def _one(doc: Document, folder: _Folder, client: PoliteClient) -> Result:
                 got, problem = _check(doc, answer)
                 client.judge(answer, good=not problem)
                 if not problem:
-                    return Result(doc, "saved", file=folder.add(doc, answer, got))
+                    note = f"the site sent to {answer.url}" if answer.moved else ""
+                    return Result(doc, "saved", note, folder.add(doc, answer, got))
                 kinds.add("failed")
             except HostStopped as exc:
                 kinds.add("not-tried")

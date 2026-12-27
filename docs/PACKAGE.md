@@ -54,7 +54,8 @@ my-documents/ecb/A3/2024/2024-07-04_monetary-policy-account-2024-07-04_<doc_id>.
 ```
 
 In `index.jsonl`, `same_as_listed: false` says the PDF is not the one our harvester stored: the bank
-may have revised it. It is `null` when the harvester stored a web page.
+may have revised it. It is `null` when the harvester stored a web page. `redirected: true` says the site
+sent the link to another page: check that it is the right one.
 
 ### Politeness
 

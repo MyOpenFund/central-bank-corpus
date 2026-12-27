@@ -76,6 +76,16 @@ def test_the_longer_delay_wins(out, asked, gap):
     assert gaps(web) == [gap, gap]
 
 
+def test_a_site_that_asks_for_a_day_is_left_alone(out):
+    web, c = client({"https://www.a.org/robots.txt":
+                     Reply(body=b"User-agent: *\nCrawl-delay: 86400"), A: OK})
+    start = web.now
+    for _ in range(3):
+        with pytest.raises(HostStopped, match="86400"):
+            c.get(A, out)
+    assert web.now == start and len(web.calls) == 1
+
+
 @pytest.mark.parametrize("bad", [dict(delay_seconds=0.5), dict(delay_seconds=float("nan")),
                                  dict(delay_seconds=True), dict(retries=-1), dict(retries=1.5),
                                  dict(max_consecutive_failures=0), dict(timeout=0)])
@@ -152,6 +162,14 @@ def test_relative_redirect(out):
     a = c.get(A, out)
     assert (a.url, a.asked) == ("https://www.a.org/2.pdf", A)
     assert gaps(web) == [2, 2]
+
+
+@pytest.mark.parametrize("header, target", [
+    ("/caf\u00c3\u00a9.pdf", "/caf\u00e9.pdf"),       # raw UTF-8, as http.client reads it
+    ("/caf\u00e9.pdf", "/caf\u00e9.pdf"), ("/caf%C3%A9.pdf", "/caf%C3%A9.pdf")])
+def test_a_redirect_with_an_accent(out, header, target):
+    web, c = client({A: moved(header), f"https://www.a.org{target}": OK})
+    assert c.get(A, out).size == 5
 
 
 @pytest.mark.parametrize("to", ["file:///etc/passwd", "ftp://a.org/x", "https://", ""])
@@ -246,6 +264,15 @@ def test_a_dead_link_resets_the_count(out, between):
         with pytest.raises(Gone if i == 4 else FetchFailed):
             c.get(A, out)
     c.get(A, out)
+
+
+def test_a_wall_behind_https_counts(out):
+    plain = "http://www.a.org/1.pdf"
+    web, c = client({plain: moved(A), A: OK})
+    for _ in range(5):
+        c.judge(c.get(plain, out), good=False)
+    with pytest.raises(HostStopped, match="pages sent instead"):
+        c.get(plain, out)
 
 
 def test_wrong_content_counts_unless_the_link_was_moved(out):

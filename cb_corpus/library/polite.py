@@ -35,7 +35,7 @@ def user_agent() -> str:
 class Politeness:
     delay_seconds: float = 2.0          # between two requests to a host; at least 1
     retries: int = 2                    # after a 429, a 5xx or a network error
-    max_retry_after: float = 300.0      # a host asking for a longer wait is left alone
+    max_retry_after: float = 300.0      # a host asking for longer, here or in robots.txt, is left alone
     max_consecutive_failures: int = 5   # then the host is left alone for this run
     max_redirects: int = 10
     timeout: float = 30.0               # without a byte
@@ -80,6 +80,13 @@ class Answer:
     mime: str
     url: str        # where it was in the end
     asked: str      # the link asked for
+
+    @property
+    def moved(self) -> bool:
+        """The site sent us to another page: more than http to https, a host
+        name or a final slash."""
+        a, b = urlsplit(self.asked), urlsplit(self.url)
+        return (a.path.rstrip("/"), a.query) != (b.path.rstrip("/"), b.query)
 
 
 @dataclass
@@ -151,12 +158,12 @@ class PoliteClient:
 
     def judge(self, answer: Answer, good: bool) -> None:
         """Say whether an answer was the document. Pages sent instead of documents
-        count as failures of the host (a bot wall answers 200), except behind a
-        redirect: there the document has moved, the host does not refuse."""
+        count as failures of the host (a bot wall answers 200), except when the
+        link has moved to another page: there the host does not refuse."""
         host = self._hosts[host_name(answer.url)]
         if good:
             host.failures = 0
-        elif answer.url == answer.asked:
+        elif not answer.moved:
             self._count(answer.url, "pages sent instead of documents")
 
     # -- one host -----------------------------------------------------------
@@ -168,8 +175,10 @@ class PoliteClient:
         host = self._host(name)
         if host.robots is None:
             host.robots = self._read_robots(url, name)
-            asked = host.robots.crawl_delay(TOOL)
-            host.delay = max(host.delay, float(asked or 0))
+            asked = float(host.robots.crawl_delay(TOOL) or 0)
+            if asked > self.politeness.max_retry_after:
+                self._stop(name, f"its robots.txt asks for {asked:.0f} s between two requests")
+            host.delay = max(host.delay, asked)
             host.ready_at = max(host.ready_at, self._clock() + host.delay)
         return host
 
@@ -213,6 +222,11 @@ class PoliteClient:
     @staticmethod
     def _target(here: str, headers) -> str:
         to = headers.get("location") or ""
+        try:
+            # Header bytes are read as Latin-1; some sites send raw UTF-8.
+            to = to.encode("latin-1").decode("utf-8")
+        except UnicodeError:
+            pass
         try:
             target = urljoin(here, to) if to else ""
         except ValueError:

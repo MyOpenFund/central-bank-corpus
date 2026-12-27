@@ -119,6 +119,28 @@ def test_a_link_sent_to_a_page_names_the_page(tmp_path):
     assert r.status == "failed" and PAGE in r.reason
 
 
+@pytest.mark.parametrize("to, status", [
+    ("https://www.ecb.europa.eu/", "failed"), ("https://www.ecb.europa.eu/press/", "failed"),
+    ("https://www.ecb.europa.eu/press/html/index.en.html", "failed"),
+    ("https://www.ecb.europa.eu/404.html", "failed"),
+    ("https://www.ecb.europa.eu/press/2024/a-new-name.en.html", "saved")])
+def test_a_page_that_moved(tmp_path, to, status):
+    d = doc(url=PAGE, format="html", stored_as_page=True)
+    _, [r] = run([d], tmp_path, {PAGE: moved(to), to: Reply(body=HTML, mime="text/html")})
+    assert r.status == status and to in r.reason
+    if status == "saved":
+        assert index(tmp_path)[0]["redirected"] is True
+
+
+def test_https_and_a_slash_are_not_a_move(tmp_path):
+    asked = "http://www.boj.or.jp/en/index.htm/"
+    to = "https://www.boj.or.jp/en/index.htm"
+    d = doc(url=asked, format="html", stored_as_page=True)
+    _, [r] = run([d], tmp_path, {asked: moved(to), to: Reply(body=HTML, mime="text/html")})
+    assert (r.status, r.reason) == ("saved", "")
+    assert index(tmp_path)[0]["redirected"] is False
+
+
 def test_a_stopped_host_leaves_the_others(tmp_path):
     other = "https://www.bde.es/a.pdf"
     docs = [doc(1), doc(2), doc(3), doc(4, bank="es", url=other), doc(5)]
