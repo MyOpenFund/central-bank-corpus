@@ -18,7 +18,8 @@ def _row(document_url, series=None, number=None, year=2000, alt_urls=None, title
 
 def _resolve(row, *, ca_old_forms="skip", ca_index=None, stop_after=5):
     polite, session = polite_over_fixtures(stop_after=stop_after)
-    ctx = ResolveCtx(rules=RULES, fetcher=polite, ca_old_forms=ca_old_forms, ca_index=ca_index)
+    ctx = ResolveCtx(rules=RULES, fetcher=polite, ca_old_forms=ca_old_forms,
+                     ca_index=ca_index or {})
     return resolve(row, paper_number(row, RULES), ctx), session
 
 
@@ -98,7 +99,8 @@ def test_ca_old_forms_from_index():
     index = [(old, "20131002152924", "D"),
              ("http://www.bankofcanada.ca/wp-content/uploads/2010/02/wp03-35.pdf", "2013", "E")]
     row = _row("https://doi.org/10.34989/swp-2003-34", "bocawp", "03-34", 2003)
-    res, _ = _resolve(row, ca_old_forms="required", ca_index=index)
+    res, _ = _resolve(row, ca_old_forms="required",
+                      ca_index={2010: index, 2003: [], 2004: []})
     assert old in res.url_forms
     assert not any("wp03-35" in u for u in res.url_forms)
 

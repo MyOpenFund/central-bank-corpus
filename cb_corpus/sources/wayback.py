@@ -179,14 +179,15 @@ def pdf_captures_oldest(fetcher, url: str, *, max_captures: int,
     return out
 
 
-def pdf_prefix_index(fetcher, prefix: str, *, mime: str = "application/pdf"
-                     ) -> list[tuple[str, str, str]]:
+def pdf_prefix_index(fetcher, prefix: str, *, mime: str = "application/pdf",
+                     collapse_urlkey: bool = False) -> list[tuple[str, str, str]]:
     """[(original, timestamp, digest)] of every HTTP-200 `mime` capture under
     `prefix` (CDX prefix match), in CDX order. Unlike `cdx_pdfs`, a failure
     RAISES CdxUnavailable instead of returning []: the TASK-175 planner must
     not read "index unreadable" as "no old copy" (spec §5.5)."""
     q = (f"{CDX}?url={_cdx_target(prefix)}&matchType=prefix&filter=statuscode:200"
-         f"&filter=mimetype:{mime}&output=json&fl=original,timestamp,digest")
+         f"&filter=mimetype:{mime}&output=json&fl=original,timestamp,digest"
+         + ("&collapse=urlkey" if collapse_urlkey else ""))
     return [(r[0], r[1] if len(r) > 1 else "", r[2] if len(r) > 2 else "")
             for r in _cdx_rows(fetcher, q)]
 

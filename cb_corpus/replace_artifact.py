@@ -74,7 +74,7 @@ a CSV with the columns `doc_id, action, candidates, note`:
   evidence's `artifact_url`, `artifact_captured_at`, `capture_lag_days`,
   `revision_possible`, and one `artifact_replaced` entry {at, action,
   from_url, previous_sha256, previous_local_path, previous_html_path,
-  previous_mime_type, to_local_path, note}. The merge re-checks the row's
+  previous_mime_type, to_local_path, to_sha256, note}. The merge re-checks the row's
   sha256 and local_path under the lock (`row-changed-since-plan`).
 * `action=render-page` / `render-sections` (TASK-175): `candidates` are the
   page URL(s), rendered by headless Chrome (render guard, PDF check) and, for
@@ -253,6 +253,7 @@ class _Run:
         self.evidence = evidence or {}
         self.cache_dir = Path(cache_dir) if cache_dir else None
         self.would_swap: set[str] = set()
+        self.would_sha: dict[str, str] = {}             # dry run: planned sha -> doc_id
         self.rows: dict[str, dict] = {}
         self.owners_of: dict[str, set[str]] = {}       # sha256 -> doc_ids
         self.copies: Counter = Counter()                 # doc_id -> rows carrying it
@@ -624,30 +625,56 @@ class _Run:
 
     def _stale_html(self, doc_id: str, stale: str, old_local: str) -> None:
         """Step 3: the row's previous html_path file, when it is another file
-        than the old local_path and no row references it, moves to orphans."""
-        if not stale or stale == old_local:
+        than the old local_path and than every file the row now references
+        (compared as resolved paths, not strings), and no other row
+        references it, moves to orphans."""
+        if not stale:
+            return
+        key = self._path_key(stale)
+        if not key or key == self._path_key(old_local):
+            return
+        current = self.rows.get(doc_id) or {}
+        if key in {self._path_key(current.get(k) or "") for k in PATH_KEYS}:
             return
         p = self.cfg.resolve_stored_path(stale)
         if p is None or not _inside(p, self.cfg.raw_dir):
             return
-        if self.users_of.get(self._path_key(stale), set()) - {doc_id}:
+        if self.users_of.get(key, set()) - {doc_id}:
             return
         if self.write:
             self._orphan(p, doc_id)
 
-    def _done(self, row: dict, action: str, new_rel: str) -> Optional[dict]:
+    def _finish(self, doc_id: str, stale: str, old_local: str, res: dict, outcome: str) -> None:
+        """Step 3 after a done swap: a failed orphan move does not undo the
+        swap; it is its own outcome (`orphan-move-failed`, exit 3)."""
+        try:
+            self._stale_html(doc_id, stale, old_local)
+        except _RowError as exc:
+            res["error"] = str(exc)
+            res["outcome"] = "orphan-move-failed"
+            return
+        res["outcome"] = outcome
+
+    def _done(self, row: dict, action: str, new_rel: str,
+              want_sha: Optional[str] = None) -> Optional[dict]:
+        """The row's `artifact_replaced` entry of this swap, when the row is
+        already swapped (any entry, not only the last: a later `replace`
+        keeps the swap done). For `paper`, the bytes must be the planned ones."""
         if row.get("local_path") != new_rel:
+            return None
+        if want_sha is not None and row.get("sha256") != want_sha:
             return None
         hist = row.get("artifact_replaced") or []
         if isinstance(hist, dict):
             hist = [hist]
-        last = hist[-1] if hist else None
-        if isinstance(last, dict) and last.get("action") == action \
-                and last.get("to_local_path") == new_rel:
-            return last
+        for e in reversed(hist):
+            if isinstance(e, dict) and e.get("action") == action \
+                    and e.get("to_local_path") == new_rel:
+                return e
         return None
 
-    def _swap_target(self, plan: PlanRow, res: dict, action: str) -> tuple[dict, Path, str]:
+    def _swap_target(self, plan: PlanRow, res: dict, action: str,
+                     want_sha: Optional[str] = None) -> tuple[dict, Path, str]:
         """Shared preconditions. Returns (row, new path, new stored path), or
         sets res outcome `already-fixed` (and finishes step 3) and returns
         a None path."""
@@ -662,11 +689,10 @@ class _Run:
             raise _RowError(f"row has no local_path")
         new_path = path.with_name(f"{plan.doc_id}.pdf")
         new_rel = self.cfg.stored_path(new_path)
-        done = self._done(row, action, new_rel)
+        done = self._done(row, action, new_rel, want_sha)
         if done is not None:
-            self._stale_html(plan.doc_id, done.get("previous_html_path") or "",
-                             done.get("previous_local_path") or "")
-            res["outcome"] = "already-fixed"
+            self._finish(plan.doc_id, done.get("previous_html_path") or "",
+                         done.get("previous_local_path") or "", res, "already-fixed")
             return row, None, new_rel
         if path.suffix.lower() not in (".html", ".htm"):
             raise _RowError(f"artifact is not an .html page ({lp}): nothing to swap")
@@ -694,8 +720,11 @@ class _Run:
                                        or ev.get("winning_url") != url):
             raise _RowError("evidence-mismatch: the evidence names another url or sha256 "
                             "than the plan line")
-        if (ev.get("row_sha256") not in (None, row.get("sha256"))
-                or ev.get("row_local_path") not in (None, row.get("local_path"))):
+        if "row_sha256" not in ev or "row_local_path" not in ev:
+            raise _RowError("evidence-mismatch: the evidence line lacks row_sha256 / "
+                            "row_local_path (not an abstract-pdfs evidence line?)")
+        if (ev.get("row_sha256") != row.get("sha256")
+                or ev.get("row_local_path") != row.get("local_path")):
             raise _RowChanged()
 
     def _merge_swap(self, plan: PlanRow, row: dict, apply) -> None:
@@ -718,15 +747,36 @@ class _Run:
             raise _RowError(f"file written, but row {plan.doc_id} was {'not found' if n == 0 else 'duplicated'} "
                             f"in {row[SOURCE_KEY]}.jsonl at update time")
 
-    def _entry(self, plan: PlanRow, row: dict, from_url: str, new_rel: str) -> dict:
+    def _entry(self, plan: PlanRow, row: dict, from_url: str, new_rel: str,
+               to_sha: str) -> dict:
+        """Built from the row as re-read under the lock (`row` inside apply)."""
         return {"at": self.at(), "action": plan.action, "from_url": from_url,
                 "previous_sha256": row.get("sha256") or "",
                 "previous_local_path": row.get("local_path") or "",
                 "previous_html_path": row.get("html_path") or "",
                 "previous_mime_type": row.get("mime_type") or "",
-                "to_local_path": new_rel, "note": plan.note}
+                "to_local_path": new_rel, "to_sha256": to_sha, "note": plan.note}
 
-    def _after(self, plan: PlanRow, row: dict, updated: dict, new_rel: str) -> None:
+    def _merge_or_clean(self, plan: PlanRow, row: dict, apply, new_path: Path,
+                        keep: bool) -> dict:
+        """_merge_swap; when it fails, the new file is removed unless it was
+        adopted (it would otherwise be taken for a rendering by retry-html).
+        Returns the row as merged (in memory)."""
+        merged: list[dict] = []
+
+        def wrapped(r: dict) -> None:
+            apply(r)
+            merged.append(dict(r))
+        try:
+            self._merge_swap(plan, row, wrapped)
+        except (_RowChanged, _RowError):
+            if not keep:
+                new_path.unlink(missing_ok=True)
+            raise
+        return merged[-1]
+
+    def _after(self, plan: PlanRow, row: dict, updated: dict, new_rel: str,
+               res: dict, outcome: str) -> None:
         """In-memory bookkeeping after a write, then step 3."""
         old_local, stale = row.get("local_path") or "", row.get("html_path") or ""
         self._set_sha(plan.doc_id, row.get("sha256") or "", updated.get("sha256") or "")
@@ -738,7 +788,7 @@ class _Run:
         if sk and stale not in (updated.get(k2) for k2 in PATH_KEYS):
             self.users_of.get(sk, set()).discard(plan.doc_id)
         self.rows[plan.doc_id] = updated
-        self._stale_html(plan.doc_id, stale, old_local)
+        self._finish(plan.doc_id, stale, old_local, res, outcome)
 
     def paper(self, plan: PlanRow, res: dict) -> None:
         res["artifact_origin"] = "paper"
@@ -747,12 +797,15 @@ class _Run:
             raise _RowError(f"paper needs `<url> {SHA_TOKEN}<hex>`, got {' '.join(toks)!r}")
         url, want = toks[0], toks[1][len(SHA_TOKEN):].strip().lower()
         res["winning_url"], res["new_sha256"] = url, want
-        row, new_path, new_rel = self._swap_target(plan, res, "paper")
+        row, new_path, new_rel = self._swap_target(plan, res, "paper", want)
         if new_path is None:
             return
         ev = self.evidence.get(plan.doc_id)
         self._check_evidence(plan, row, ev, url, want)
         others = sorted(self.owners_of.get(want, set()) - {plan.doc_id})
+        pending = self.would_sha.get(want)
+        if not others and pending and pending != plan.doc_id:
+            others = [pending]
         if others:
             res["owner_doc_id"] = others[0]
             res["outcome"] = f"{DUPLICATE_OF}{others[0]}"
@@ -781,15 +834,16 @@ class _Run:
         res["new_size"] = len(body)
         if not self.write:
             self.would_swap.add(plan.doc_id)
+            self.would_sha[want] = plan.doc_id
             res["outcome"] = "would-swap"
             return
         if not adopt:
             _atomic_write_bytes(new_path, body)
-        entry = self._entry(plan, row, url, new_rel)
         original = (ev or {}).get("original_url") or url
         own = normalize_url(row.get(URL_KEY) or "")
 
         def apply(r: dict) -> None:
+            entry = self._entry(plan, r, url, new_rel, want)
             hist = r.get("artifact_replaced") or []
             if isinstance(hist, dict):
                 hist = [hist]
@@ -809,11 +863,8 @@ class _Run:
                         if normalize_url(u) != normalize_url(original)]
                 r["alt_urls"] = [original, *rest]
 
-        self._merge_swap(plan, row, apply)
-        updated = dict(row)
-        apply(updated)
-        self._after(plan, row, updated, new_rel)
-        res["outcome"] = "swapped"
+        updated = self._merge_or_clean(plan, row, apply, new_path, keep=adopt)
+        self._after(plan, row, updated, new_rel, res, "swapped")
 
     def _render_to(self, plan: PlanRow, urls: list[str], new_path: Path) -> None:
         def one(url: str, out: Path) -> None:
@@ -832,6 +883,10 @@ class _Run:
                 part = new_path.with_name(f".{new_path.name}.section{i}.part")
                 parts.append(part)
                 one(u, part)
+                problem = check_pdf_bytes(part.read_bytes(), min_bytes=self.cfg.min_pdf_bytes,
+                                          require_eof=self.cfg.pdf_require_eof)
+                if problem:
+                    raise RuntimeError(f"section {u} rendered badly: {problem}")
             writer = PdfWriter()
             for part in parts:
                 for page in PdfReader(str(part)).pages:
@@ -865,9 +920,10 @@ class _Run:
             raise _RowError("no renderer")
         self._render_to(plan, urls, new_path)
         res["new_size"], res["new_sha256"] = _disk(new_path)
-        entry = self._entry(plan, row, urls[0], new_rel)
+        new_sha = res["new_sha256"]
 
         def apply(r: dict) -> None:
+            entry = self._entry(plan, r, urls[0], new_rel, new_sha)
             hist = r.get("artifact_replaced") or []
             if isinstance(hist, dict):
                 hist = [hist]
@@ -876,11 +932,8 @@ class _Run:
             r["local_path"], r["mime_type"] = new_rel, "application/pdf"
             r["artifact_origin"] = origin
 
-        self._merge_swap(plan, row, apply)
-        updated = dict(row)
-        apply(updated)
-        self._after(plan, row, updated, new_rel)
-        res["outcome"] = "rendered"
+        updated = self._merge_or_clean(plan, row, apply, new_path, keep=False)
+        self._after(plan, row, updated, new_rel, res, "rendered")
 
     def render_page(self, plan: PlanRow, res: dict) -> None:
         self._render(plan, res, "rendered-page")
@@ -917,7 +970,7 @@ def load_evidence(path) -> dict[str, dict]:
                     raise PlanError(f"evidence {path}: line {n} is not JSON ({exc})") from exc
                 if isinstance(rec, dict) and rec.get("doc_id"):
                     out[str(rec["doc_id"]).strip().lower()] = rec
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise PlanError(f"evidence file unreadable: {exc}") from exc
     return out
 

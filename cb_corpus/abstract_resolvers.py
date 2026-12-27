@@ -190,15 +190,27 @@ def _generic(row: dict, number, ctx: ResolveCtx, url: str) -> Resolution:
                    page_ok=page_ok, render_fallback=fallback)
 
 
-def _ca_index(ctx: ResolveCtx) -> Optional[list[tuple[str, str, str]]]:
-    if ctx.ca_index is not None or ctx.ca_index_error is not None:
-        return ctx.ca_index
-    try:
-        ctx.ca_index = pdf_prefix_index(ctx.fetcher, ctx.rules.g("ca_old_forms_prefix"),
-                                        mime=ctx.rules.g("wayback_mime", "application/pdf"))
-    except CdxUnavailable as exc:
-        ctx.ca_index_error = str(exc)
-    return ctx.ca_index
+def _ca_index(ctx: ResolveCtx, number: PaperNumber) -> Optional[list[tuple[str, str, str]]]:
+    """The old-file index entries of the upload years that can hold this
+    paper (bulk years, its year, the next); None when one cannot be read."""
+    years = set(ctx.rules.g("ca_bulk_upload_years", []))
+    if number.year:
+        years |= {number.year, number.year + 1}
+    out: list[tuple[str, str, str]] = []
+    for y in sorted(years):
+        if y in ctx.ca_index_errors:
+            return None
+        if y not in ctx.ca_index:
+            prefix = ctx.rules.g("ca_old_forms_prefix").replace("{yyyy}", str(y))
+            try:
+                ctx.ca_index[y] = pdf_prefix_index(
+                    ctx.fetcher, prefix, mime=ctx.rules.g("wayback_mime", "application/pdf"),
+                    collapse_urlkey=True)
+            except (CdxUnavailable, FetchRefused) as exc:
+                ctx.ca_index_errors[y] = str(exc)
+                return None
+        out.extend(ctx.ca_index[y])
+    return out
 
 
 def _oar(row: dict, number, ctx: ResolveCtx, url: str) -> Resolution:
@@ -233,7 +245,7 @@ def _oar(row: dict, number, ctx: ResolveCtx, url: str) -> Resolution:
     source = "oar-269a" if found else None
     extra: list[str] = []
     if ctx.ca_old_forms == "required" and number is not None:
-        index = _ca_index(ctx)
+        index = _ca_index(ctx, number)
         if index is None:
             return Resolution("unresolved", reason="wayback-unavailable", found_date=found,
                               found_date_source=source)

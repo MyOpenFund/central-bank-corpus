@@ -79,7 +79,8 @@ def _try_all_strategies(chrome: str, url: str, pdf_path: Path,
 
 
 def retry_failed(config: Optional[Config] = None,
-                 parallelism: int = 4, resolver=None) -> dict[str, int]:
+                 parallelism: int = 4, resolver=None,
+                 skip_doctypes: tuple = ("D1",)) -> dict[str, int]:
     """Retry every text/html row in the manifest. Update + write failures.
 
     `parallelism` runs N concurrent Chrome instances (each with its own
@@ -97,6 +98,8 @@ def retry_failed(config: Optional[Config] = None,
                      private network, non-http scheme, ...); Chrome never
                      launched, row left untouched. Always present in the result.
       skip         - row is no longer text/html (already converted).
+      skip-doctype - a doc type in `skip_doctypes` (default D1: abstract pages,
+                     TASK-175 `abstract-pdfs` finds their papers).
 
     `resolver`: name resolver for the render guard (default getaddrinfo).
     """
@@ -121,6 +124,9 @@ def retry_failed(config: Optional[Config] = None,
     for row in rows:
         if row.get("mime_type") != "text/html":
             counts["skip"] = counts.get("skip", 0) + 1
+            continue
+        if row.get("doc_type") in skip_doctypes:
+            counts["skip-doctype"] = counts.get("skip-doctype", 0) + 1
             continue
         # The contract form (`raw/...`), resolved against the data root (never
         # the CWD); the manifest read has already refused any older form.

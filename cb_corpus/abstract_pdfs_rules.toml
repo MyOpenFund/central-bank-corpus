@@ -48,8 +48,11 @@ duplicate_scope = "bank"
 listing_paths = ["/fr/publications-et-statistiques/publications", "/en/publications-and-statistics/publications"]
 # Link text that leads from an old RBA abstract page to the paper's own page.
 sections_link_text = ["View the Paper"]
-# Bank of Canada: old file URLs are looked up in one Wayback prefix index per run.
-ca_old_forms_prefix = "www.bankofcanada.ca/wp-content/uploads/"
+# Bank of Canada: old file URLs are looked up in the Wayback index of the
+# upload folder of a year ({yyyy}): the bulk-upload years, the paper's year and
+# the next one. One query per year and run (the whole folder is too big for CDX).
+ca_old_forms_prefix = "www.bankofcanada.ca/wp-content/uploads/{yyyy}/"
+ca_bulk_upload_years = [2010]
 
 # Host family of a document_url (after host_rewrites): host suffix -> family.
 [hosts]

@@ -117,6 +117,10 @@ def _days_or_off(raw: str):
     return n
 
 
+def _doctypes(text: str) -> tuple:
+    return tuple(t.strip() for t in (text or "").split(",") if t.strip())
+
+
 def main(argv: list[str] | None = None) -> int:
     """The CLI. A stored row or entry in a form this code no longer reads
     (models.ContractRowError: a manifest row outside the documents contract;
@@ -303,6 +307,9 @@ def _main(argv: list[str] | None) -> int:
                        help="Render every text/html artifact to PDF (Chrome).")
     c.add_argument("--dry-run", action="store_true",
                    help="Show what would be converted without running Chrome.")
+    c.add_argument("--skip-doctypes", default="D1",
+                   help="comma list of doc types left alone (default D1: abstract pages, "
+                        "TASK-175); \"\" converts every type")
 
     bst = sub.add_parser("bis-speech-text",
                          help="Re-print stored HTML-only BIS speeches from their speech "
@@ -311,9 +318,12 @@ def _main(argv: list[str] | None) -> int:
     bst.add_argument("--write", action="store_true",
                      help="Replace the PDFs and append reports/bis_speech_text.jsonl.")
 
-    sub.add_parser("retry-html",
+    rh = sub.add_parser("retry-html",
                    help="Retry every still-failed text/html with escalating "
                         "strategies; write data/failed_urls.txt at the end.")
+    rh.add_argument("--skip-doctypes", default="D1",
+                    help="comma list of doc types left alone (default D1: abstract pages, "
+                         "TASK-175); \"\" retries every type")
 
     wm = sub.add_parser("wp-migrate",
                         help="WP v3: replace RePEc YYYY-MM-01 dates on existing "
@@ -592,7 +602,8 @@ def _main(argv: list[str] | None) -> int:
         return 0
 
     if args.cmd == "convert-html":
-        counts = convert_existing(dry_run=args.dry_run)
+        counts = convert_existing(dry_run=args.dry_run,
+                                  skip_doctypes=_doctypes(args.skip_doctypes))
         print("convert-html:", counts)
         return _degraded(counts, "error")
 
@@ -603,7 +614,7 @@ def _main(argv: list[str] | None) -> int:
         return bst_mod.exit_code(counts)
 
     if args.cmd == "retry-html":
-        counts = retry_failed()
+        counts = retry_failed(skip_doctypes=_doctypes(args.skip_doctypes))
         print("retry-html:", counts)
         return _degraded(counts, "still-fail")
 
@@ -713,12 +724,16 @@ def _main(argv: list[str] | None) -> int:
         from .http import Fetcher as _Fetcher
         from .polite import PoliteFetcher
         cfg = Config()
+        polite = None
         try:
-            polite = PoliteFetcher(_Fetcher(cfg), min_delay=args.min_delay,
-                                   stop_after_refusals=args.stop_after_refusals,
-                                   challenge_headers=load_rules().g("challenge_headers", []))
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            if any(p.action in _ra.SWAP_ACTIONS for p in _ra.load_plan(args.plan)):
+                polite = PoliteFetcher(_Fetcher(cfg), min_delay=args.min_delay,
+                                       stop_after_refusals=args.stop_after_refusals,
+                                       challenge_headers=load_rules().g("challenge_headers", []))
+        except _ra.PlanError:
+            polite = None              # replace_artifacts reports the unusable plan
+        except Exception as exc:  # noqa: BLE001 - a bad rules file or option
+            print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 1
         try:
             summary = _ra.replace_artifacts(
@@ -735,7 +750,8 @@ def _main(argv: list[str] | None) -> int:
         print(f"replace-artifact{' (dry-run)' if summary.dry_run else ''}: "
               f"{len(summary.rows)} plan rows {summary.counts} -> {summary.csv_path}",
               file=sys.stderr)
-        return _degraded(summary.counts, "error", "changed-since-plan", "row-changed-since-plan")
+        return _degraded(summary.counts, "error", "changed-since-plan", "row-changed-since-plan",
+                         "orphan-move-failed")
 
     if args.cmd == "abstract-pdfs":
         import json as _json

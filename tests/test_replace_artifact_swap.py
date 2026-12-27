@@ -145,7 +145,7 @@ def test_paper_swap_row_shape(tmp_path):
                      "previous_sha256": sha(HTML), "previous_local_path": "raw/us/D1/2005/d1.html",
                      "previous_html_path": "raw/us/D1/2005/d1-old.html",
                      "previous_mime_type": "text/html", "to_local_path": "raw/us/D1/2005/d1.pdf",
-                     "note": "TASK-175 paper"}
+                     "to_sha256": sha(PDF), "note": "TASK-175 paper"}
     assert (cfg.data_dir / "raw/us/D1/2005/d1.pdf").read_bytes() == PDF
     assert (cfg.data_dir / "raw/us/D1/2005/d1.html").read_bytes() == HTML
     assert not (cfg.data_dir / "raw/us/D1/2005/d1-old.html").exists()
@@ -441,3 +441,131 @@ def test_cli_paper_needs_evidence_and_passes_options(tmp_path, monkeypatch):
     assert rc == 3
     assert seen["evidence_path"] == "e.jsonl" and seen["cache_dir"] == "c"
     assert seen["polite"].min_delay == 3.0
+
+
+
+def test_two_paper_lines_same_sha_dry_run_agrees_with_write(tmp_path):
+    cfg = _setup(tmp_path, [_row(), _row("t2")])
+    ev = _evidence(tmp_path, cfg)
+    _evidence(tmp_path, cfg, "t2")
+    plan = _plan(tmp_path, [PAPER_LINE, ["t2", "paper", f"{RAW} sha256:{sha(PDF)}", "x"]])
+    dry = _run(cfg, plan, write=False, fetch=Fetch({RAW: PDF}), evidence=ev)
+    wet = _run(cfg, plan, write=True, fetch=Fetch({RAW: PDF}), evidence=ev)
+    assert _one(dry, "t2")["outcome"] == _one(wet, "t2")["outcome"] == "duplicate-of:d1"
+
+
+def test_row_changed_under_lock_removes_the_new_file(tmp_path, monkeypatch):
+    cfg = _setup(tmp_path, [_row()])
+    real = ra.merge_rows_locked
+
+    def sneaky(cfg_, merges):
+        for bank, fns in merges.items():
+            for doc_id in list(fns):
+                inner = fns[doc_id]
+                fns[doc_id] = lambda r, inner=inner: inner({**r, "sha256": "f" * 64})
+        return real(cfg_, merges)
+    monkeypatch.setattr(ra, "merge_rows_locked", sneaky)
+    s = _run(cfg, _plan(tmp_path, [PAPER_LINE]), write=True, fetch=Fetch({RAW: PDF}),
+             evidence=_evidence(tmp_path, cfg))
+    assert _one(s)["outcome"] == "row-changed-since-plan"
+    assert not (cfg.data_dir / "raw/us/D1/2005/d1.pdf").exists()
+
+
+def test_evidence_without_row_keys_is_mismatch(tmp_path):
+    cfg = _setup(tmp_path, [_row()])
+    p = tmp_path / "ev.jsonl"
+    p.write_text(json.dumps({"doc_id": "d1", "sha256": sha(PDF), "winning_url": RAW}) + "\n")
+    s = _run(cfg, _plan(tmp_path, [PAPER_LINE]), write=True, fetch=Fetch({RAW: PDF}), evidence=p)
+    assert _one(s)["outcome"] == "error" and "evidence-mismatch" in _one(s)["error"]
+
+
+def test_render_plan_with_stale_evidence(tmp_path):
+    cfg = _setup(tmp_path, [_row()])
+    ev = _evidence(tmp_path, cfg, row_sha256="0" * 64)
+    plan = _plan(tmp_path, [["d1", "render-page", "https://r.example/p", "x"]])
+    s = _run(cfg, plan, write=True, evidence=ev, renderer=_fake_renderer({"https://r.example/p": "p"}))
+    assert _one(s)["outcome"] == "row-changed-since-plan"
+
+
+def test_section_failing_midway_leaves_nothing(tmp_path):
+    cfg = _setup(tmp_path, [_row()])
+    urls = ["https://r.example/p/", "https://r.example/p/a.html"]
+
+    def render(url, out):
+        if url.endswith("a.html"):
+            raise RuntimeError("timeout")
+        out.write_bytes(make_pdf([["first"]]))
+    plan = _plan(tmp_path, [["d1", "render-sections", " ".join(urls), "x"]])
+    s = _run(cfg, plan, write=True, renderer=render)
+    assert _one(s)["outcome"] == "error"
+    folder = cfg.data_dir / "raw/us/D1/2005"
+    assert sorted(p.name for p in folder.iterdir()) == ["d1-old.html", "d1.html"]
+
+
+def test_undersized_section_refused(tmp_path):
+    cfg = _setup(tmp_path, [_row()])
+    urls = ["https://r.example/p/", "https://r.example/p/a.html"]
+
+    def render(url, out):
+        out.write_bytes(make_pdf([["x"]], pad=1) if url.endswith("a.html") else make_pdf([["y"]]))
+    plan = _plan(tmp_path, [["d1", "render-sections", " ".join(urls), "x"]])
+    s = _run(cfg, plan, write=True, renderer=render)
+    assert _one(s)["outcome"] == "error" and "rendered badly" in _one(s)["error"]
+
+
+def test_orphan_destination_with_other_bytes(tmp_path):
+    cfg = _setup(tmp_path, [_row()], files={"raw_orphans/us/D1/2005/d1-old.html": b"other"})
+    s = _run(cfg, _plan(tmp_path, [PAPER_LINE]), write=True, fetch=Fetch({RAW: PDF}),
+             evidence=_evidence(tmp_path, cfg))
+    assert _one(s)["outcome"] == "orphan-move-failed"
+    assert _rows(cfg)["d1"]["mime_type"] == "application/pdf"          # swap kept
+
+
+def test_stale_path_aliasing_the_old_local_path_is_not_moved(tmp_path):
+    row = _row(extra={"html_path": "raw/us/D1//2005/d1.html"})
+    cfg = _setup(tmp_path, [row])
+    (cfg.data_dir / "raw/us/D1/2005/d1.html").write_bytes(HTML)     # the alias wrote over it
+    s = _run(cfg, _plan(tmp_path, [PAPER_LINE]), write=True, fetch=Fetch({RAW: PDF}),
+             evidence=_evidence(tmp_path, cfg))
+    assert _one(s)["outcome"] == "swapped"
+    assert (cfg.data_dir / "raw/us/D1/2005/d1.html").exists()
+
+
+def test_rerun_after_a_later_replace_entry_is_already_fixed(tmp_path):
+    cfg = _setup(tmp_path, [_row()])
+    ev, plan = _evidence(tmp_path, cfg), _plan(tmp_path, [PAPER_LINE])
+    _run(cfg, plan, write=True, fetch=Fetch({RAW: PDF}), evidence=ev)
+    lines = cfg.manifest_file("us").read_text().splitlines()
+    r = json.loads(lines[0])
+    r["artifact_replaced"].append({"at": "later", "from_url": "x", "previous_sha256": "y"})
+    cfg.manifest_file("us").write_text(json.dumps(r) + "\n")
+    s = _run(cfg, plan, write=True, fetch=Fetch(), evidence=ev)
+    assert _one(s)["outcome"] == "already-fixed"
+
+
+def test_cli_plain_replace_plan_with_broken_rules_still_runs(tmp_path, monkeypatch):
+    from cb_corpus import cli
+    monkeypatch.setattr("cb_corpus.abstract_rules.RULES_PATH", tmp_path / "missing.toml")
+    plan = tmp_path / "p.csv"
+    plan.write_text("doc_id,action,candidates,note\nzz,retire,duplicate-of:yy,x\n")
+    seen = {}
+
+    def fake(cfg_, plan_, **kw):
+        seen.update(kw)
+        return ra.ReplaceSummary(dry_run=True, plan=str(plan_), csv_path="x", counts={})
+    monkeypatch.setattr(ra, "replace_artifacts", fake)
+    assert cli.main(["replace-artifact", "--plan", str(plan)]) == 0 and seen["polite"] is None
+
+
+def test_two_rows_sharing_one_stale_html_path(tmp_path):
+    a = _row()
+    b = _row("t2", extra={"html_path": "raw/us/D1/2005/d1-old.html"})
+    cfg = _setup(tmp_path, [a, b])
+    ev = _evidence(tmp_path, cfg)
+    pdf2 = make_pdf([["2005-34", "another paper"]])
+    raw2 = RAW.replace("200533", "200534")
+    _evidence(tmp_path, cfg, "t2", sha256=sha(pdf2), winning_url=raw2)
+    plan = _plan(tmp_path, [PAPER_LINE, ["t2", "paper", f"{raw2} sha256:{sha(pdf2)}", "x"]])
+    s = _run(cfg, plan, write=True, fetch=Fetch({RAW: PDF, raw2: pdf2}), evidence=ev)
+    assert _one(s, "d1")["outcome"] == "swapped" and _one(s, "t2")["outcome"] == "swapped"
+    assert (cfg.data_dir / "raw_orphans/us/D1/2005/d1-old.html").exists()   # moved by the last

@@ -35,13 +35,14 @@ class Resolution:
 class ResolveCtx:
     """Run-scope state for the resolvers. `ca_old_forms`: "required" (the
     Bank of Canada old-file Wayback index must be read, else the ca rows are
-    unresolved `wayback-unavailable`) or "skip". `ca_index` is built once, on
-    first use, unless given."""
+    unresolved `wayback-unavailable`) or "skip". `ca_index`: upload year ->
+    [(original, timestamp, digest)], each year read once, on first use;
+    `ca_index_errors`: upload year -> why it could not be read."""
     rules: Rules
     fetcher: Any                       # PoliteFetcher
     ca_old_forms: str = "required"
-    ca_index: Optional[list[tuple[str, str, str]]] = None
-    ca_index_error: Optional[str] = None
+    ca_index: dict = field(default_factory=dict)
+    ca_index_errors: dict = field(default_factory=dict)
 
 
 @dataclass
