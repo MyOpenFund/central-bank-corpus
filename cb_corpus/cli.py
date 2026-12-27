@@ -236,6 +236,44 @@ def _main(argv: list[str] | None) -> int:
                     help="captures tried for the `wayback` keyword, newest distinct "
                          "payloads first (default 10)")
 
+    ap = sub.add_parser("abstract-pdfs",
+                        help="TASK-175, read-only: for one bank's abstract-page rows "
+                             "(text/html), find the paper's PDF (oldest Wayback capture "
+                             "that passes the number + title check), or a page to "
+                             "render, or a duplicate row; write a replace-artifact plan, "
+                             "an evidence JSONL and a byte cache under "
+                             "reports/abstract_pdfs/. Exit 3 when a row was left "
+                             "wayback-unavailable or a host was stopped.")
+    ap.add_argument("--bank", required=True, help="bank code (one bank per run)")
+    ap.add_argument("--doc-ids", default="", help="file with one doc_id per line (subset)")
+    ap.add_argument("--out-dir", default="",
+                    help="output folder (default reports/abstract_pdfs)")
+    ap.add_argument("--no-cache", action="store_true", help="do not keep the chosen PDFs")
+    ap.add_argument("--min-delay", type=float, default=2.0,
+                    help="seconds between two requests to one host (default 2.0)")
+    ap.add_argument("--stop-after-refusals", type=int, default=5,
+                    help="403/429/challenges in a row that stop a host (default 5)")
+    ap.add_argument("--title-pages", type=int, default=2,
+                    help="pages of the PDF searched for the title (default 2)")
+    ap.add_argument("--title-min-tokens", type=int, default=4,
+                    help="titles with fewer distinct words must match as a phrase (default 4)")
+    ap.add_argument("--title-min-overlap", type=float, default=0.8,
+                    help="share of the title's words found together (default 0.8)")
+    ap.add_argument("--revision-window-days", type=int, default=365,
+                    help="capture later than the paper's date by more than this "
+                         "-> revision_possible (default 365)")
+    ap.add_argument("--live-fallback", choices=("index-answered", "never"),
+                    default="index-answered",
+                    help="use the live PDF when the Wayback index answered but no "
+                         "capture passed (default), or never")
+    ap.add_argument("--wayback-max-captures", type=int, default=10,
+                    help="oldest distinct captures tried per URL form (default 10)")
+    ap.add_argument("--mimes", default="text/html",
+                    help="comma list of row mime types in scope (default text/html)")
+    ap.add_argument("--ca-old-forms", choices=("required", "skip"), default="required",
+                    help="Bank of Canada: read the Wayback index of the old "
+                         "bankofcanada.ca files (default required)")
+
     ud = sub.add_parser("url-duplicates",
                         help="Read-only: list rows whose document_url is one URL after "
                              "normalisation (duplicate slashes), keep one per group, and "
@@ -675,6 +713,43 @@ def _main(argv: list[str] | None) -> int:
               f"{len(summary.rows)} plan rows {summary.counts} -> {summary.csv_path}",
               file=sys.stderr)
         return _degraded(summary.counts, "error")
+
+    if args.cmd == "abstract-pdfs":
+        import json as _json
+        from .abstract_pdfs import PlanOpts, run_abstract_pdfs
+        from .abstract_rules import load_rules
+        from .http import Fetcher as _Fetcher
+        from .polite import PoliteFetcher
+        cfg = Config()
+        try:
+            out_dir = Path(args.out_dir) if args.out_dir else cfg.reports_dir / "abstract_pdfs"
+            opts = PlanOpts(
+                min_delay=args.min_delay, stop_after_refusals=args.stop_after_refusals,
+                title_pages=args.title_pages, title_min_tokens=args.title_min_tokens,
+                title_min_overlap=args.title_min_overlap,
+                revision_window_days=args.revision_window_days,
+                live_fallback=args.live_fallback,
+                wayback_max_captures=args.wayback_max_captures,
+                mimes=tuple(m.strip() for m in args.mimes.split(",") if m.strip()),
+                cache_dir=None if args.no_cache else out_dir / "cache",
+                ca_old_forms=args.ca_old_forms, out_dir=out_dir)
+            doc_ids = None
+            if args.doc_ids:
+                doc_ids = {l.strip().lower() for l in Path(args.doc_ids).read_text().splitlines()
+                           if l.strip()}
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        rules = load_rules()
+        polite = PoliteFetcher(_Fetcher(cfg), min_delay=opts.min_delay,
+                               stop_after_refusals=opts.stop_after_refusals,
+                               challenge_headers=rules.g("challenge_headers", []))
+        summary = run_abstract_pdfs(cfg, args.bank, fetcher=polite, rules=rules, opts=opts,
+                                    doc_ids=doc_ids)
+        print(_json.dumps(summary))
+        print(f"abstract-pdfs {args.bank}: {summary['rows']} rows {summary['counts']} "
+              f"unresolved {summary['unresolved']} -> {summary['plan']}", file=sys.stderr)
+        return 3 if summary["degraded"] else 0
 
     if args.cmd == "url-duplicates":
         import json as _json
