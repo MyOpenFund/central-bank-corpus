@@ -93,6 +93,19 @@ def _degraded(counts, *failure_keys: str) -> int:
     return 3 if any((counts or {}).get(k, 0) for k in failure_keys) else 0
 
 
+def _days_or_off(raw: str):
+    """A day limit for the wp-migrate guards: an int >= 0, or "off" (None)."""
+    if str(raw).strip().lower() == "off":
+        return None
+    try:
+        n = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected an int >= 0 or 'off', got {raw!r}")
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"expected an int >= 0 or 'off', got {raw!r}")
+    return n
+
+
 def main(argv: list[str] | None = None) -> int:
     """The CLI. A stored row or entry in a form this code no longer reads
     (models.ContractRowError: a manifest row outside the documents contract;
@@ -253,6 +266,18 @@ def _main(argv: list[str] | None) -> int:
     wm.add_argument("--write", action="store_true",
                     help="apply the date fixes to the manifest (metadata only: "
                          "date/precision/source/handle/alt_urls; doc_id unchanged)")
+    # Date guards (TASK-82, see wp_migrate.MigrateGuards): a guarded row keeps
+    # its date and the CSV's date_guard column says why. "off" disables a limit.
+    wm.add_argument("--exclude", default="",
+                    help="file of doc_ids to leave alone (one per line, # comments)")
+    wm.add_argument("--max-earlier-days", type=_days_or_off, default=31,
+                    help="flag, not apply, a move earlier than N days (default 31; off)")
+    wm.add_argument("--max-later-days", type=_days_or_off, default=365,
+                    help="keep the date when the move is later than N days: a site "
+                         "re-upload (default 365; off)")
+    wm.add_argument("--seq-max-days", type=_days_or_off, default=150,
+                    help="keep the date when it is N days later than the median of "
+                         "the neighbouring paper numbers (default 150; off)")
 
     cm = sub.add_parser("c2-migrate",
                         help="One-shot enrichment of ecb C2 rows from the foedb DB "
@@ -514,8 +539,14 @@ def _main(argv: list[str] | None) -> int:
         return _degraded(counts, "still-fail")
 
     if args.cmd == "wp-migrate":
-        from .wp_migrate import run_wp_migrate
-        run_wp_migrate(bank_codes=banks, csv_path=args.csv or None, write=args.write)
+        from . import wp_migrate
+        guards = wp_migrate.MigrateGuards(
+            max_earlier_days=args.max_earlier_days, max_later_days=args.max_later_days,
+            seq_max_days=args.seq_max_days,
+            exclude_doc_ids=(wp_migrate.read_exclude_file(args.exclude)
+                             if args.exclude else frozenset()))
+        wp_migrate.run_wp_migrate(bank_codes=banks, csv_path=args.csv or None,
+                                  write=args.write, guards=guards)
         return 0
 
     if args.cmd == "c2-migrate":

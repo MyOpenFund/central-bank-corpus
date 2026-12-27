@@ -39,6 +39,16 @@ Run the date migration for a bank (`python -m cb_corpus wp-migrate --banks <code
 `wp-migrate` without `--write` is a dry run (stdout + CSV, no writes); a native
 discovery without `--download` is always safe.
 
+Date guards (`wp_migrate.MigrateGuards`, TASK-82): the migration keeps a row's
+current date, and still registers the handle and native URL, when the native
+date may be wrong for the stored text: a `pdf_meta` day, a revised or updated
+file (either URL), a move later than `--max-later-days` (365) or later than the
+next paper numbers' median by `--seq-max-days` (150) — site re-uploads — and a
+move earlier than `--max-earlier-days` (31), which is flagged for a look. A
+title-tier match must agree with the row's paper number. `--exclude FILE`
+(doc_ids, one per line) leaves rows alone entirely. The CSV columns
+`date_guard`, `native_date`, `old_source` and `old_precision` show each decision.
+
 ## Adding a bank
 
 1. Write its native scraper and the two key extractors (`_KEY_FROM_PDF`,

@@ -23,8 +23,13 @@ from __future__ import annotations
 
 import csv
 import re
+import statistics
 import sys
+from collections import Counter
+from dataclasses import dataclass
+from datetime import date
 from typing import Iterable, Optional
+from urllib.parse import unquote
 
 from .config import Config
 from .http import Fetcher
@@ -71,6 +76,119 @@ _KEY_FROM_HANDLE = {
     "se": se_handle_number,        # WP number from hhs:rbnkwp:NNNN / the IDEAS URL
 }
 
+# Banks whose join key is a paper NUMBER (an int or a tuple holding the
+# number): a title-tier match there must agree with the row's number (rule 5
+# below). gb keys are page slugs, which drift -- that drift is why the title
+# tier exists -- so gb keeps the title-only rule.
+_KEY_IS_NUMBER = {"ecb", "us", "jp", "de", "fr", "se"}
+
+
+@dataclass(frozen=True)
+class MigrateGuards:
+    """When a native date may be wrong for the text we hold, keep the row's
+    date (TASK-82; dates feed a point-in-time RAG, so a date that is too late
+    or too early for the stored text is a data fault). Each guard is a
+    parameter (CLI flags on ``wp-migrate``); ``None`` turns a day limit off.
+
+    - ``keep_pdf_meta_day``: a day read from the PDF's own /CreationDate
+      (``date_source == "pdf_meta"``, ``date_precision == "day"``, written by
+      ``wp-dates``) is kept. Reason ``pdf-meta-day``.
+    - ``revised_pattern``: a revision marker in the row's or the native
+      record's file name. The Riksbank listing dates a revised file sometimes
+      at the revision, sometimes at the first publication, so neither date is
+      safe. Reason ``revised-file``.
+    - ``max_later_days``: a move later than this is a site re-upload date
+      (fr wp746-762 -> 2022-12-05, WP592 2016 -> 2025-09-22). Reason
+      ``later>{N}d``.
+    - ``seq_window`` / ``seq_min_neighbours`` / ``seq_max_days``: for banks
+      whose key is an int paper number, a native date later than the median
+      native date of the next ``seq_window`` numbers (at least
+      ``seq_min_neighbours`` of them dated) by more than ``seq_max_days`` is
+      a re-upload too (fr WP874: 2022-12-12 while WP875-880 are June-July 2022).
+      Reason ``out-of-sequence``.
+    - ``max_earlier_days``: a move earlier than this is flagged for a look,
+      not applied. Reason ``earlier>{N}d``.
+    - ``exclude_doc_ids``: rows the migration leaves alone entirely (no date,
+      no handle, no alt URL). Empty by default; read from ``--exclude FILE``.
+    """
+    keep_pdf_meta_day: bool = True
+    revised_pattern: Optional[str] = r"revised|updated"
+    max_later_days: Optional[int] = 365
+    max_earlier_days: Optional[int] = 31
+    seq_window: int = 6
+    seq_min_neighbours: int = 4
+    seq_max_days: Optional[int] = 150
+    exclude_doc_ids: frozenset = frozenset()
+
+
+def read_exclude_file(path: str) -> frozenset:
+    """doc_ids from an exclude file: one per line, ``#`` starts a comment,
+    blank lines ignored."""
+    ids = set()
+    with open(path) as fh:
+        for line in fh:
+            line = line.split("#", 1)[0].strip()
+            if line:
+                ids.add(line)
+    return frozenset(ids)
+
+
+def _basename(url: str) -> str:
+    return unquote(url or "").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _as_date(s) -> Optional[date]:
+    try:
+        return date.fromisoformat(str(s)[:10]) if s else None
+    except ValueError:
+        return None
+
+
+def _sequence_medians(native_dates: dict, guards: MigrateGuards) -> dict:
+    """{int key: median native date ordinal of the NEXT ``seq_window``
+    numbers} for keys with at least ``seq_min_neighbours`` of them dated.
+    Only the following numbers: a paper is not published long after the
+    papers numbered after it, while a two-sided window is skewed wherever
+    papers bunch (fr WP113, 2004-09, between Feb-Apr and Sep-Dec papers)."""
+    keys = sorted(native_dates)
+    out = {}
+    for k in keys:
+        near = [native_dates[j].toordinal() for j in keys
+                if k < j <= k + guards.seq_window]
+        if len(near) >= guards.seq_min_neighbours:
+            out[k] = statistics.median(near)
+    return out
+
+
+def date_guards(row: dict, native, native_key, seq_median: dict,
+                guards: MigrateGuards) -> list[str]:
+    """Reasons to keep `row`'s date rather than take `native.date` (empty
+    list: apply). See :class:`MigrateGuards`."""
+    reasons: list[str] = []
+    if (guards.keep_pdf_meta_day and row.get("date_source") == "pdf_meta"
+            and row.get("date_precision") == "day"):
+        reasons.append("pdf-meta-day")
+    old, new = _as_date(row.get("date")), native.date
+    if new is None or old == new:
+        return reasons
+    if guards.revised_pattern and any(
+            re.search(guards.revised_pattern, _basename(u), re.I)
+            for u in (row.get(URL_KEY), native.document_url)):
+        reasons.append("revised-file")
+    if old is not None:
+        delta = (new - old).days
+        if guards.max_later_days is not None and delta > guards.max_later_days:
+            reasons.append(f"later>{guards.max_later_days}d")
+    if (guards.seq_max_days is not None and isinstance(native_key, int)
+            and native_key in seq_median
+            and new.toordinal() - seq_median[native_key] > guards.seq_max_days):
+        reasons.append("out-of-sequence")
+    if old is not None:
+        if guards.max_earlier_days is not None and -delta > guards.max_earlier_days:
+            reasons.append(f"earlier>{guards.max_earlier_days}d")
+    return reasons
+
+
 _IDEAS_PATH = re.compile(r"/p/([^/]+)/([^/]+)/([^/.]+)")
 
 
@@ -115,22 +233,33 @@ def _row_key(bank: str, row: dict):
 
 
 def build_report(bank: str, fetcher: Fetcher,
-                 manifest_rows: Iterable[dict]) -> tuple[dict, list[dict]]:
+                 manifest_rows: Iterable[dict],
+                 guards: Optional[MigrateGuards] = None,
+                 native_records: Optional[Iterable] = None) -> tuple[dict, list[dict]]:
     """Join native records against manifest D1/D2 rows for `bank`.
 
     Returns (summary_counts, change_rows). Each change row describes one matched
     manifest document and the metadata rewrite that the migration would apply.
+    A change whose native date trips a guard (see :class:`MigrateGuards`)
+    keeps the row's date (``date_from_native`` False, reasons in
+    ``date_guard``) and still registers the handle and native URL.
+    `native_records` replaces live discovery (offline re-runs, tests).
     """
+    guards = guards or MigrateGuards()
     # Index native discovery by join key, by normalized URL, and by normalized
     # title (the title index keeps only UNAMBIGUOUS titles — see below).
     key_from_pdf = _KEY_FROM_PDF[bank]
     native_by_key: dict = {}
     native_by_url: dict = {}
     title_recs: dict = {}
-    for rec in _NATIVE[bank](fetcher):
+    native_dates: dict = {}
+    records = native_records if native_records is not None else _NATIVE[bank](fetcher)
+    for rec in records:
         key = key_from_pdf(rec.document_url)
         if key is not None:
             native_by_key.setdefault(key, rec)
+            if isinstance(key, int) and rec.date is not None:
+                native_dates.setdefault(key, rec.date)
         native_by_url.setdefault(match_key_url(rec.document_url), rec)
         t = normalize_title(rec.title)
         if t:
@@ -138,10 +267,13 @@ def build_report(bank: str, fetcher: Fetcher,
     # An exact normalized title is safe to match ONLY when it is unique in the
     # native set (otherwise we can't tell which paper it is).
     native_by_title = {t: recs[0] for t, recs in title_recs.items() if len(recs) == 1}
+    seq_median = _sequence_medians(native_dates, guards) if guards.seq_max_days is not None else {}
 
     summary = {"native_total": len(native_by_url), "manifest_total": 0,
                "matched_key": 0, "matched_url": 0, "matched_title": 0,
-               "already_day": 0, "unmatched_manifest": 0}
+               "already_day": 0, "unmatched_manifest": 0,
+               "title_number_mismatch": 0, "excluded": 0}
+    guard_counts: Counter = Counter()
     matched_native_urls: set = set()
     changes: list[dict] = []
 
@@ -149,6 +281,9 @@ def build_report(bank: str, fetcher: Fetcher,
         if row.get(SOURCE_KEY) != bank or row.get("doc_type") not in ("D1", "D2"):
             continue
         summary["manifest_total"] += 1
+        if row.get("doc_id") in guards.exclude_doc_ids:
+            summary["excluded"] += 1
+            continue
         key = _row_key(bank, row)
         native = native_by_key.get(key) if key is not None else None
         match_type = "key" if native is not None else ""
@@ -158,6 +293,13 @@ def build_report(bank: str, fetcher: Fetcher,
         if native is None:
             native = native_by_title.get(normalize_title(row.get("title") or ""))
             match_type = "title" if native is not None else ""
+            # Rule 5: a title match must agree with the row's paper number
+            # (wp869 "Update of MAPI" is not dt-637). A row with no number
+            # (de EconStor copies) keeps the title-only rule.
+            if (native is not None and bank in _KEY_IS_NUMBER and key is not None
+                    and key_from_pdf(native.document_url) != key):
+                summary["title_number_mismatch"] += 1
+                continue
         if native is None:
             summary["unmatched_manifest"] += 1
             continue
@@ -172,18 +314,26 @@ def build_report(bank: str, fetcher: Fetcher,
             continue
 
         native_url = native.document_url
-        new_date = native.date.isoformat() if native.date else row.get("date")
+        reasons = date_guards(row, native, key_from_pdf(native_url), seq_median, guards)
+        guard_counts.update(reasons)
+        use_native = native.date is not None and not reasons
+        new_date = native.date.isoformat() if use_native else row.get("date")
         changes.append({
             "doc_id": row.get("doc_id"),
             "doc_type": row.get("doc_type"),
             "old_date": row.get("date"),
+            "old_source": row.get("date_source") or "",
+            "old_precision": row.get("date_precision") or "",
             "new_date": new_date,
+            "native_date": native.date.isoformat() if native.date else "",
+            "date_guard": ";".join(reasons),
             # the native source's own precision (e.g. Fed papers without a confirmed
             # day, or revisions outside the listing month, stay "month")
             "date_precision": native.date_precision,
-            # False when the native record has no date: apply_change then leaves
-            # date / date_precision / date_source untouched (alt URL + handle only)
-            "date_from_native": native.date is not None,
+            # False when the native record has no date or a guard kept the
+            # row's date: apply_change then leaves date / date_precision /
+            # date_source untouched (alt URL + handle only)
+            "date_from_native": use_native,
             "match_type": match_type,
             "old_url": row.get(URL_KEY),
             "native_url": native_url,
@@ -192,6 +342,7 @@ def build_report(bank: str, fetcher: Fetcher,
         })
 
     summary["native_only"] = sum(1 for u in native_by_url if u not in matched_native_urls)
+    summary["date_guard"] = dict(guard_counts)
     return summary, changes
 
 
@@ -227,7 +378,8 @@ def apply_change(row: dict, change: dict) -> None:
 def run_wp_migrate(bank_codes: Optional[Iterable[str]] = None,
                    csv_path: Optional[str] = None,
                    write: bool = False,
-                   config: Optional[Config] = None) -> dict[str, dict]:
+                   config: Optional[Config] = None,
+                   guards: Optional[MigrateGuards] = None) -> dict[str, dict]:
     """Migration report for the requested banks (default: all wired).
 
     Default (``write=False``) is a dry run: writes nothing to the manifest, prints
@@ -248,7 +400,7 @@ def run_wp_migrate(bank_codes: Optional[Iterable[str]] = None,
     all_changes: list[dict] = []
     for bank in codes:
         # Re-read the manifest per bank (cheap; keeps the join self-contained).
-        summary, changes = build_report(bank, fetcher, storage.iter_manifest())
+        summary, changes = build_report(bank, fetcher, storage.iter_manifest(), guards=guards)
         for c in changes:
             c["bank"] = bank
         all_changes.extend(changes)
@@ -258,7 +410,8 @@ def run_wp_migrate(bank_codes: Optional[Iterable[str]] = None,
     if all_changes:
         out = csv_path or str(cfg.reports_dir / "wp_migrate.csv")
         cfg.reports_dir.mkdir(parents=True, exist_ok=True)
-        fields = ["bank", "doc_id", "doc_type", "old_date", "new_date", "date_precision",
+        fields = ["bank", "doc_id", "doc_type", "old_date", "old_source", "old_precision",
+                  "new_date", "native_date", "date_precision", "date_guard",
                   "match_type", "old_url", "native_url", "repec_handle", "alt_url_added"]
         with open(out, "w", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=fields)
