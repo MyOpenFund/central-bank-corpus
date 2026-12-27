@@ -72,20 +72,34 @@ def is_pdf_link(url: str) -> bool:
     return urlsplit(url).path.lower().endswith(".pdf")
 
 
-def _on_a_bank(url: str) -> bool:
+def _web_host(url: str) -> str:
+    """Host name of an http(s) link, "" for anything else."""
     try:
         parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
+        return (parts.hostname or "").lower() if parts.scheme in ("http", "https") else ""
     except ValueError:
-        return False
-    return parts.scheme in ("http", "https") and any(
-        host == d or host.endswith("." + d) for d in FALLBACK_DOMAINS)
+        return ""
+
+
+def _on_a_bank(url: str) -> bool:
+    host = _web_host(url)
+    return any(host == d or host.endswith("." + d) for d in FALLBACK_DOMAINS)
 
 
 def _links(row: Mapping, page: bool, day: Optional[date]) -> list[str]:
     """The links of a row, best first (spec 3.2)."""
     main = row["document_url"]
     others = [u for u in dict.fromkeys(row.get("alt_urls") or []) if u != main and _on_a_bank(u)]
+    paper = row.get("artifact_url") if row.get("artifact_origin") == "paper" else None
+    if isinstance(paper, str) and _web_host(paper) not in ("", "web.archive.org"):
+        # The harvester had this row's abstract page, then stored its paper. The
+        # link is the paper's address at the bank, even when the copy came from an
+        # archive. The page is no document any more: asking for it would only
+        # count against the site. alt_urls has the link stored last in front.
+        kept = [main] if is_pdf_link(main) else []
+        alts = [u for u in row.get("alt_urls") or [] if u == paper or u in others]
+        first = [] if paper in alts else [paper]
+        return list(dict.fromkeys([*first, *alts, *kept]))
     if _OLD_BIS.match(main):
         # The BIS moved its speeches: the old link now answers with a web page.
         def distance(url: str) -> int:
