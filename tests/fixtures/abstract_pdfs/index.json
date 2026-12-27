@@ -1,0 +1,342 @@
+{
+ "http://www.federalreserve.gov/econres/feds/2015.htm": {
+  "file": "bodies/b430957b6645d36d.html",
+  "headers": {
+   "Content-Length": "167",
+   "Content-Type": "text/html; charset=UTF-8",
+   "Location": "https://www.federalreserve.gov/econres/feds/2015.htm"
+  },
+  "status": 301
+ },
+ "http://www.federalreserve.gov/econresdata/feds/2015/index.htm": {
+  "file": "bodies/ab912c324a7e065c.html",
+  "headers": {
+   "Content-Length": "167",
+   "Content-Type": "text/html; charset=UTF-8",
+   "Location": "https://www.federalreserve.gov/econresdata/feds/2015/index.htm"
+  },
+  "status": 301
+ },
+ "http://www.federalreserve.gov/pubs/feds/2005/200533/200533abs.html": {
+  "file": "bodies/4e0aeeb7eb037267.html",
+  "headers": {
+   "Content-Length": "167",
+   "Content-Type": "text/html; charset=UTF-8",
+   "Location": "https://www.federalreserve.gov/pubs/feds/2005/200533/200533abs.html"
+  },
+  "status": 301
+ },
+ "http://www.federalreserve.gov/pubs/ifdp/2010/1004/default.htm": {
+  "file": "bodies/9856afa411219121.html",
+  "headers": {
+   "Content-Length": "167",
+   "Content-Type": "text/html; charset=UTF-8",
+   "Location": "https://www.federalreserve.gov/pubs/ifdp/2010/1004/default.htm"
+  },
+  "status": 301
+ },
+ "https://doi.org/10.34989/swp-2003-34": {
+  "file": "bodies/fe8bd92857884605.html",
+  "headers": {
+   "Content-Type": "text/html;charset=utf-8",
+   "location": "https://www.oar-rao.bank-banque-canada.ca/record/1295"
+  },
+  "status": 302
+ },
+ "https://doi.org/10.34989/swp-2006-2": {
+  "file": "bodies/67e70b3d704cbf27.html",
+  "headers": {
+   "Content-Type": "text/html;charset=utf-8",
+   "location": "https://www.oar-rao.bank-banque-canada.ca/record/1352"
+  },
+  "status": 302
+ },
+ "https://fraser.stlouisfed.org/docs/publications/bog_feds/feds_1992-216.pdf": {
+  "file": "bodies/283d39fa82b3f41f.html",
+  "headers": {
+   "Content-Length": "328",
+   "Content-Type": "text/html; charset=iso-8859-1",
+   "Location": "https://fraser.stlouisfed.org/files/docs/publications/bog_feds/feds_1992-216.pdf"
+  },
+  "status": 301
+ },
+ "https://fraser.stlouisfed.org/docs/publications/bog_feds/feds_1995-037.pdf": {
+  "file": "bodies/116a6441e1dc2c1e.html",
+  "headers": {
+   "Content-Length": "328",
+   "Content-Type": "text/html; charset=iso-8859-1",
+   "Location": "https://fraser.stlouisfed.org/files/docs/publications/bog_feds/feds_1995-037.pdf"
+  },
+  "status": 301
+ },
+ "https://fraser.stlouisfed.org/files/docs/publications/bog_feds/feds_1992-216.pdf": {
+  "file": "bodies/858275d57184b6d8.pdf",
+  "headers": {
+   "Content-Type": "application/pdf"
+  },
+  "status": 200
+ },
+ "https://fraser.stlouisfed.org/files/docs/publications/bog_feds/feds_1995-037.pdf": {
+  "file": "bodies/1873017fc7d720f7.pdf",
+  "headers": {
+   "Content-Length": "1963234",
+   "Content-Type": "application/pdf"
+  },
+  "status": 200
+ },
+ "https://fraser.stlouisfed.org/title/finance-economics-discussion-series-1491/analysis-time-series-estimates-capacity-utilization-717934": {
+  "file": "bodies/b4e58db001244239.html",
+  "headers": {
+   "Content-Length": "5311",
+   "Content-Type": "text/html; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://fraser.stlouisfed.org/title/finance-economics-discussion-series-1491/rational-addiction-learning-regret-717818": {
+  "file": "bodies/d7fe7c2e9ec7e8e5.html",
+  "headers": {
+   "Content-Length": "5679",
+   "Content-Type": "text/html; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://publications.banque-france.fr/prevision-de-la-circulation-des-billets-en-euros-laide-de-modeles-structurels-de-series-temporelles": {
+  "file": "bodies/35a4927d2315061c.html",
+  "headers": {
+   "Content-Length": "21050",
+   "Content-Type": "text/html; charset=ISO-8852"
+  },
+  "status": 200
+ },
+ "https://web.archive.org/cdx/search/cdx?url=www.bankofcanada.ca/wp-content/uploads/2010/02/&matchType=prefix&filter=statuscode:200&filter=mimetype:application/pdf&output=json&fl=original,timestamp,digest&limit=40": {
+  "file": "bodies/b6af1abf7b30dd32.json",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "status": 200
+ },
+ "https://web.archive.org/cdx/search/cdx?url=www.bankofcanada.ca/wp-content/uploads/2010/02/wp03-34.pdf&filter=statuscode:200&filter=mimetype:application/pdf&output=json&fl=timestamp,digest": {
+  "file": "bodies/87bf89ec66d67234.json",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "status": 200
+ },
+ "https://web.archive.org/cdx/search/cdx?url=www.federalreserve.gov/econres/feds/files/200533pap.pdf&filter=statuscode:200&filter=mimetype:application/pdf&output=json&fl=timestamp,digest": {
+  "file": "bodies/1ab92c2e9db66ad4.json",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "status": 200
+ },
+ "https://web.archive.org/cdx/search/cdx?url=www.federalreserve.gov/pubs/feds/2005/200533/200533pap.pdf&filter=statuscode:200&filter=mimetype:application/pdf&output=json&fl=timestamp,digest": {
+  "file": "bodies/bfa91c5f3d64a74f.json",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "status": 200
+ },
+ "https://www.bankofengland.co.uk/-/media/boe/files/working-paper/2017/volatility-in-equity-markets-and-monetary-policy-rate-uncertainty.pdf": {
+  "file": "bodies/cf9e40784cde5dff.pdf",
+  "headers": {
+   "Content-Length": "1498490",
+   "Content-Type": "application/pdf"
+  },
+  "status": 200
+ },
+ "https://www.bankofengland.co.uk/working-paper/2017/volatility-in-equity-markets-and-monetary-policy-rate-uncertainty": {
+  "file": "bodies/fb3c4b9d2f7fad19.html",
+  "headers": {
+   "Content-Length": "11420",
+   "Content-Type": "text/html; charset=utf-8"
+  },
+  "status": 200
+ },
+ "https://www.banque-france.fr/fr/publications-et-statistiques/publications": {
+  "file": "bodies/49670daa64340a9e.html",
+  "headers": {
+   "Content-Length": "71158",
+   "Content-Type": "text/html; charset=utf-8"
+  },
+  "status": 200
+ },
+ "https://www.banque-france.fr/fr/publications-et-statistiques/publications/": {
+  "file": "bodies/bc9e498c4701f423.html",
+  "headers": {
+   "Content-Length": "538",
+   "Content-Type": "text/html; charset=utf-8",
+   "Location": "https://www.banque-france.fr/fr/publications-et-statistiques/publications"
+  },
+  "status": 301
+ },
+ "https://www.banque-france.fr/sites/default/files/medias/documents/dt625.pdf": {
+  "file": "bodies/4eade65477898d11.html",
+  "headers": {
+   "Content-Length": "258",
+   "Content-Type": "text/html; charset=iso-8859-1",
+   "Location": "https://www.banque-france.fr/fr/publications-et-statistiques/publications/"
+  },
+  "status": 302
+ },
+ "https://www.boj.or.jp/en/research/wps_rev/wps_1998/cwp98e05.htm": {
+  "file": "bodies/f80d10dd2bb75242.html",
+  "headers": {
+   "Content-Length": "6139",
+   "Content-Type": "text/html;charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.ecb.europa.eu/press/accounts/2026/html/ecb.mg261126~ccf28c8071.en.html": {
+  "file": "bodies/3bde8e22451f6fb3.html",
+  "headers": {
+   "Content-Type": "text/html; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.federalreserve.gov/econres/feds/2015.htm": {
+  "file": "bodies/b80b54c4cb4c9c2a.html",
+  "headers": {
+   "Content-Type": "text/html"
+  },
+  "status": 200
+ },
+ "https://www.federalreserve.gov/econresdata/feds/2015/index.htm": {
+  "file": "bodies/fc898e81971e960b.html",
+  "headers": {
+   "Content-Type": "text/html; charset=UTF-8",
+   "Location": "http://www.federalreserve.gov/econres/feds/2015.htm"
+  },
+  "status": 302
+ },
+ "https://www.federalreserve.gov/pubs/feds/2005/200533/200533abs.html": {
+  "file": "bodies/4162c74df05a1fd2.html",
+  "headers": {
+   "Content-Type": "text/html"
+  },
+  "status": 200
+ },
+ "https://www.federalreserve.gov/pubs/feds/2005/200533/200533pap.pdf": {
+  "file": "bodies/420847e5173d6662.pdf",
+  "headers": {
+   "Content-Length": "236668",
+   "Content-Type": "application/pdf"
+  },
+  "status": 200
+ },
+ "https://www.federalreserve.gov/pubs/ifdp/2010/1004/default.htm": {
+  "file": "bodies/a851d98f17e5a39a.html",
+  "headers": {
+   "Content-Type": "text/html"
+  },
+  "status": 200
+ },
+ "https://www.oar-rao.bank-banque-canada.ca/nanna/record/1352/files/wp06-2.pdf?withWatermark=0&withMetadata=0&registerDownload=1&version=1": {
+  "file": "bodies/ca8775a642c3b326.pdf",
+  "headers": {
+   "Content-Length": "264927",
+   "Content-Type": "application/pdf"
+  },
+  "status": 200
+ },
+ "https://www.oar-rao.bank-banque-canada.ca/oai2d?verb=GetRecord&metadataPrefix=marcxml&identifier=oai:www.oar-rao.bank-banque-canada.ca:1295": {
+  "file": "bodies/339048e831ee509e.html",
+  "headers": {
+   "Content-Type": "text/xml"
+  },
+  "status": 200
+ },
+ "https://www.oar-rao.bank-banque-canada.ca/oai2d?verb=GetRecord&metadataPrefix=marcxml&identifier=oai:www.oar-rao.bank-banque-canada.ca:1352": {
+  "file": "bodies/800ccf1e9ea99cf2.html",
+  "headers": {
+   "Content-Type": "text/xml"
+  },
+  "status": 200
+ },
+ "https://www.oar-rao.bank-banque-canada.ca/record/1352": {
+  "file": "bodies/96dc2e2f2fbff6ed.html",
+  "headers": {
+   "Content-Length": "0",
+   "Content-Type": "text/html; charset=UTF-8",
+   "x-amzn-waf-action": "challenge"
+  },
+  "status": 202
+ },
+ "https://www.oar-rao.bank-banque-canada.ca/record/1352/files/wp06-2.pdf": {
+  "file": "bodies/7175dd800824a627.html",
+  "headers": {
+   "Location": "https://www.oar-rao.bank-banque-canada.ca/nanna/record/1352/files/wp06-2.pdf?withWatermark=0&withMetadata=0&registerDownload=1&version=1"
+  },
+  "status": 302
+ },
+ "https://www.oar-rao.bank-banque-canada.ca/robots.txt": {
+  "file": "bodies/4726b862c6256b04.html",
+  "headers": {
+   "Content-Length": "107",
+   "Content-Type": "text/plain; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.rba.gov.au/publications/rdp/1979/7903.html": {
+  "file": "bodies/45a49fb9336a06bf.html",
+  "headers": {
+   "Content-Length": "9130",
+   "Content-Type": "text/html; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.rba.gov.au/publications/rdp/1979/7903/": {
+  "file": "bodies/d58da1ceb72864d2.html",
+  "headers": {
+   "Content-Length": "7213",
+   "Content-Type": "text/html; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.rba.gov.au/publications/rdp/1979/7903/introduction.html": {
+  "file": "bodies/aafbcb0f59192c86.html",
+  "headers": {
+   "Content-Length": "9091",
+   "Content-Type": "text/html; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.rba.gov.au/publications/rdp/1979/pdf/rdp7903.pdf": {
+  "file": "bodies/2b0730b8b6c7e5e3.html",
+  "headers": {
+   "Content-Length": "17388",
+   "Content-Type": "text/html; charset=UTF-8"
+  },
+  "status": 404
+ },
+ "https://www.rba.gov.au/publications/rdp/1985/8502.html": {
+  "file": "bodies/10fbf2ecd000f90d.html",
+  "headers": {
+   "Content-Length": "7100",
+   "Content-Type": "text/html; charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.rba.gov.au/publications/rdp/1985/pdf/rdp8502.pdf": {
+  "file": "bodies/f810d7b02028c12d.pdf",
+  "headers": {
+   "Content-Length": "1003550",
+   "Content-Type": "application/pdf"
+  },
+  "status": 200
+ },
+ "https://www.snb.ch/en/publications/research/working-papers/2013/working_paper_2013_06": {
+  "file": "bodies/ee335e53dffeded6.html",
+  "headers": {
+   "Content-Type": "text/html;charset=UTF-8"
+  },
+  "status": 200
+ },
+ "https://www.snb.ch/public/asset/en/www-snb-ch/publications/research/working-papers/2013/working_paper_2013_06/publications0_en/working_paper_2013_06.n.pdf": {
+  "file": "bodies/2f3cbd086b9d7d48.pdf",
+  "headers": {
+   "Content-Length": "334970",
+   "Content-Type": "application/pdf;charset=ISO-8859-1"
+  },
+  "status": 200
+ }
+}

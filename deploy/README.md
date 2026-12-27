@@ -234,6 +234,23 @@ re-run `audit-pdfs`: it should report only the rows still unresolved (in this pl
 de France WP 101 and Riksbank WP 397 when no Wayback capture passes; WP 397 then goes to a
 later plan as `retire,duplicate-of:c8d8705ae2aaa19d`).
 
+Campaign example — abstract pages to papers (TASK-175, README § Maintenance: abstract
+pages to papers), one bank per PR, smallest first (gb, fr, jp, es, ecb, au, ch, ca, us):
+1. plan (read-only, network): `command: ["/app/deploy/run-job.sh", "campaign",
+   "abstract-pdfs", "--bank", "gb"]`; review `reports/abstract_pdfs/gb_evidence.jsonl`
+   (every `review: true`, `revision_possible`, the unresolved reasons). Exit 3 means rows
+   were left `wayback-unavailable` or a host was stopped: run it again later.
+2. back up the bank's manifest to `backups/gb.jsonl.<date>-pre-task175` (runbook rule; the
+   abstract pages themselves are not overwritten);
+3. `command: [..., "replace-artifact", "--plan", "/app/data/reports/abstract_pdfs/gb_plan.csv",
+   "--evidence", "/app/data/reports/abstract_pdfs/gb_evidence.jsonl", "--cache-dir",
+   "/app/data/reports/abstract_pdfs/cache"]`, then the same with `"--write"`, then once
+   more (only `already-fixed` / `already-retired`); put `list-banks` back in the same PR;
+4. `audit-pdfs`, then the vault ingestion and a data-orchestrator run limited to the bank;
+5. remove `reports/abstract_pdfs/cache/` once the bank's write is clean (it holds every
+   chosen PDF, a few GB for us).
+No `convert-html` / `retry-html` while a bank's plan is open.
+
 Maintenance example — policy-dates backfill (see README § Maintenance: policy-dates
 backfill): first `command: ["/app/deploy/run-job.sh", "campaign", "policy-dates"]`
 (dry-run; read `reports/policy_dates.csv` on the volume), then the same with `"--write"`
