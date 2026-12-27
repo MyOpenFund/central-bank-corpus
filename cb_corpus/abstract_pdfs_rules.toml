@@ -1,0 +1,87 @@
+# TASK-175 (abstract-pdfs): rules for turning an abstract-page row into its paper.
+# Data, not code: every value here is a documented parameter of the spec
+# (memory-dev "central-bank-corpus — Abstract-page PDFs (TASK-175) — Spec").
+#
+# [series.<IDEAS series>]
+#   number_regex      regexes tried in order on the IDEAS number (the last path
+#                     segment of source_url, without ".html"); named groups
+#                     yyyy, yy, seq (required), suffix.
+#   filename_patterns templates a paper PDF's file name must fully match
+#                     (case-insensitive): {yyyy} {yy} {seq} {seq:0N} {suffix};
+#                     an unknown year becomes "any digits".
+#   number_in         "filename" (default) or "first_page": where the number
+#                     must be found on a candidate PDF.
+#   first_page_patterns regex templates searched in the first page's text when
+#                     number_in = "first_page".
+
+[global]
+two_digit_year_pivot = 60          # yy >= pivot -> 19yy, else 20yy
+non_paper_regex = [
+  "(^|[_\\-.])ta([_\\-.]|$)", "appendix", "slides?", "(^|[_\\-.])data([_\\-.]|$)",
+  "supplement", "errat", "presentation",
+]
+stop_words = [
+  "a", "an", "and", "are", "as", "at", "by", "de", "des", "du", "et", "for", "from",
+  "in", "is", "la", "le", "les", "of", "on", "or", "the", "to", "un", "une", "with",
+]
+host_rewrites = { "previsualizacion.bde.es" = "www.bde.es" }
+challenge_headers = ["x-amzn-waf-action"]
+oai_endpoint = "https://www.oar-rao.bank-banque-canada.ca/oai2d"
+oai_identifier_prefix = "oai:www.oar-rao.bank-banque-canada.ca:"
+wayback_mime = "application/pdf"
+duplicate_scope = "bank"
+# A redirect whose final path is one of these is a dead link, not the document.
+listing_paths = ["/fr/publications-et-statistiques/publications", "/en/publications-and-statistics/publications"]
+# Link text that leads from an old RBA abstract page to the paper's own page.
+sections_link_text = ["View the Paper"]
+
+# Host family of a document_url (after host_rewrites): host suffix -> family.
+[hosts]
+"federalreserve.gov" = "federalreserve"
+"fraser.stlouisfed.org" = "fraser"
+"doi.org" = "oar"
+"snb.ch" = "snb"
+"rba.gov.au" = "rba"
+"banque-france.fr" = "bdf"
+"bankofengland.co.uk" = "boe"
+"boj.or.jp" = "boj"
+"ecb.europa.eu" = "ecb"
+"bde.es" = "bde"
+
+[series.fedgfe]
+number_regex = ["^(?P<yyyy>\\d{4})-(?P<seq>\\d+)$", "^(?P<yy>\\d{2})-(?P<seq>\\d+)$", "^(?P<seq>\\d+)$"]
+filename_patterns = ["{yyyy}{seq:02}pap.pdf", "{yyyy}{seq:03}pap.pdf", "feds_{yyyy}-{seq:03}.pdf"]
+
+[series.fedgif]
+number_regex = ["^(?P<seq>\\d+)$"]
+filename_patterns = ["ifdp{seq}.pdf"]
+
+[series.bocawp]
+number_regex = ["^(?P<yy>\\d{2})-(?P<seq>\\d+)$"]
+filename_patterns = ["wp{yy}-{seq}.pdf", "swp{yyyy}-{seq}.pdf", "wp{yyyy}-{seq}.pdf"]
+
+[series.snbwpa]
+number_regex = ["^(?P<yyyy>\\d{4})-(?P<seq>\\d+)$"]
+filename_patterns = ["working_paper_{yyyy}_{seq:02}.n.pdf", "working_paper_{yyyy}_{seq:02}.pdf"]
+
+[series.rbardp]
+number_regex = ["^rdp(?P<yy>\\d{2})(?P<seq>\\d{2})(?P<suffix>[a-z]*)$", "^rdp(?P<seq>\\d{1,2})(?P<suffix>[a-z]*)$"]
+filename_patterns = ["rdp{yy}{seq:02}{suffix}.pdf", "rdp{yy}{seq:02}.pdf"]
+
+[series.banfra]
+number_regex = ["^(?P<seq>\\d+)$"]
+filename_patterns = ["wp{seq}.pdf", "dt{seq}.pdf", "dt_{seq}.pdf"]
+
+[series.boeewp]
+number_regex = ["^(?P<seq>\\d+)$"]
+filename_patterns = []
+number_in = "first_page"
+first_page_patterns = ["working paper no\\.?\\s*{seq}\\b"]
+
+[series.bojwps]
+number_regex = ["^(?P<yy>\\d{2})-e-(?P<seq>\\d+)(?P<suffix>[a-z]*)$"]
+filename_patterns = []
+
+[series.wpaper]
+number_regex = ["^(?P<seq>\\d+)(?P<suffix>[a-z]*)$"]
+filename_patterns = ["dt{seq}{suffix}.pdf"]
