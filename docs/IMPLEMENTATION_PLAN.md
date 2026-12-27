@@ -42,8 +42,10 @@ discovery without `--download` is always safe.
 Date guards (`wp_migrate.MigrateGuards`, TASK-82): the migration keeps a row's
 current date, and still registers the handle and native URL, when the native
 date may be wrong for the stored text: a `pdf_meta` day, a revised or updated
-file (either URL), a move later than `--max-later-days` (365) or later than the
-next paper numbers' median by `--seq-max-days` (150) — site re-uploads — and a
+file (either URL; also `_v2`, `_Rev`), a move later than `--max-later-days` (365) or later than the
+next paper numbers' median by `--seq-max-days` (150) or a stored file whose
+`/system/files/YYYY-MM/` upload month is more than `--max-upload-gap-months` (1)
+from the native date — site re-uploads — and a
 move earlier than `--max-earlier-days` (31), which is flagged for a look. A
 title-tier match must agree with the row's paper number. `--exclude FILE`
 (doc_ids, one per line) leaves rows alone entirely. The CSV columns

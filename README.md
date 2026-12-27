@@ -521,8 +521,9 @@ python -m cb_corpus repec --banks ecb,us --download
 python -m cb_corpus wp-migrate --banks ecb,us,jp,gb,de            # dry-run report + CSV
 python -m cb_corpus wp-migrate --banks ecb,us,jp,gb,de --write    # apply (metadata only)
 # Date guards (default on): a row keeps its date when the native one may be wrong for the
-# stored text -- pdf_meta day, revised file, re-upload (> --max-later-days 365, or later than
-# the next paper numbers by > --seq-max-days 150), or a move earlier than --max-earlier-days 31.
+# stored text -- pdf_meta day, revised file (revised/updated/_v2/_Rev), re-upload (> --max-later-days
+# 365, later than the next paper numbers by > --seq-max-days 150, or a stored /system/files/YYYY-MM/
+# upload month > --max-upload-gap-months 1 away), or a move earlier than --max-earlier-days 31.
 # The CSV's date_guard column says why. --exclude FILE leaves listed doc_ids alone; "off" disables a limit.
 python -m cb_corpus wp-migrate --banks fr,se --exclude exclude.txt --max-earlier-days 31
 # Recover the day for legacy / month-precision rows -> committed, replayable index
