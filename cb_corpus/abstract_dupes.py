@@ -1,0 +1,201 @@
+"""TASK-175 (`abstract-pdfs`): rows whose paper the corpus already holds, and
+twins inside one plan (spec §5.2).
+
+A row is retired onto another row only when both say it is the same paper:
+
+* `url`: one of the row's URLs (document_url, alt_urls) is an owner's URL
+  AND the two agree on the paper number (or, when either has none, on the
+  normalised title). Matching is on a key that ignores the scheme and the
+  host's case and collapses duplicate slashes: http and https of one Fed
+  file are one file. A URL match whose number or title disagrees is NOT a
+  duplicate (`url-match-disagrees`): some alt_urls are simply wrong.
+* `title`: same bank, same normalised title, SAME number, exactly one
+  owner. A different number is never a duplicate: FEDS 2008-30 and 2010-19
+  ("Tips from TIPS") are earlier versions of FEDS 2014-24 and keep their own
+  rows, point-in-time. Two owners -> `ambiguous-title`.
+* `sha` (planner): the chosen PDF's bytes are an existing row's.
+
+An owner is a real PDF row (`storage.is_stampable_owner`: application/pdf,
+no html_path), as `replace-artifact retire` requires. Every retire is marked
+for review except `sha` and `url` with number agreement.
+
+Twins: two in-scope rows whose chosen PDF is the same (same sha256, or same
+original URL). The one whose number the PDF's file name carries wins (then
+the earliest date, then the smallest doc_id) and gets `paper`; the others
+get `retire duplicate-of:<winner>`, listed after it. Same URL but different
+bytes (the server changed between two fetches) -> both unresolved.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Optional
+from urllib.parse import urlsplit
+
+from .abstract_rules import PaperNumber, Rules, filename_carries, paper_number
+from .abstract_types import PlanEntry
+from .config import Config
+from .paper_check import normalise_tokens
+from .storage import is_stampable_owner
+
+
+@dataclass
+class Dup:
+    owner: Optional[str] = None
+    match: str = ""
+    review: bool = False
+    reason: Optional[str] = None
+
+
+def url_key(url: str) -> str:
+    try:
+        p = urlsplit(url.strip())
+    except ValueError:
+        return url
+    path = "/".join(part for part in p.path.split("/") if part != "") or "/"
+    return f"{(p.hostname or '').lower()}/{path}" + (f"?{p.query}" if p.query else "")
+
+
+def _key(n: PaperNumber) -> tuple:
+    """Parsed identity of a number: "2002-9" and "2002-09" are one paper."""
+    return (n.series, n.year, n.seq, n.suffix)
+
+
+def _same_number(a: Optional[PaperNumber], b: Optional[PaperNumber]) -> bool:
+    return a is not None and b is not None and _key(a) == _key(b)
+
+
+class DupIndex:
+    def __init__(self, rules: Rules):
+        self.rules = rules
+        self.rows: dict[str, dict] = {}
+        self.by_url: dict[str, set[str]] = defaultdict(set)
+        self.by_title: dict[tuple[str, str], set[str]] = defaultdict(set)
+        self.by_sha: dict[str, set[str]] = defaultdict(set)
+
+    @classmethod
+    def from_rows(cls, rows, rules: Rules, cfg: Config) -> "DupIndex":
+        idx = cls(rules)
+        for row in rows:
+            doc_id = row.get("doc_id")
+            if not doc_id:
+                continue
+            idx.rows[doc_id] = row
+            if row.get("sha256"):
+                idx.by_sha[row["sha256"]].add(doc_id)
+            if not is_stampable_owner(row, cfg):
+                continue
+            for u in [row.get("document_url") or ""] + list(row.get("alt_urls") or []):
+                if u:
+                    idx.by_url[url_key(u)].add(doc_id)
+            idx.by_title[(idx._scope(row), idx._title(row))].add(doc_id)
+        return idx
+
+    def _scope(self, row: dict) -> str:
+        return str(row.get("source_code") or "") if self.rules.g("duplicate_scope", "bank") == "bank" else ""
+
+    def _title(self, row: dict) -> str:
+        return " ".join(normalise_tokens(str(row.get("title") or ""), self.rules,
+                                         keep_stop_words=True))
+
+    def duplicate_of(self, row: dict, number: Optional[PaperNumber]) -> Dup:
+        me = row.get("doc_id")
+        scope = self._scope(row)
+        title = self._title(row)
+        owners: list[str] = []
+        for u in [row.get("document_url") or ""] + list(row.get("alt_urls") or []):
+            for o in sorted(self.by_url.get(url_key(u), ())):
+                if o != me and o not in owners and self._scope(self.rows[o]) == scope:
+                    owners.append(o)
+        disagree = False
+        for o in owners:
+            orow = self.rows[o]
+            onum = paper_number(orow, self.rules)
+            if number is not None and onum is not None:
+                if _same_number(number, onum):
+                    return Dup(o, "url", False)
+                disagree = True
+            elif title and title == self._title(orow):
+                return Dup(o, "url", True)
+            else:
+                disagree = True
+        if disagree:
+            return Dup(reason="url-match-disagrees")
+        if not title:
+            return Dup()
+        same_title = sorted(o for o in self.by_title.get((scope, title), ()) if o != me)
+        if not same_title:
+            return Dup()
+        if len(same_title) > 1:
+            return Dup(reason="ambiguous-title")
+        o = same_title[0]
+        if _same_number(number, paper_number(self.rows[o], self.rules)):
+            return Dup(o, "title", True)
+        return Dup()
+
+    def sha_owner(self, sha256: str, doc_id: str) -> Optional[str]:
+        others = sorted(d for d in self.by_sha.get(sha256, ()) if d != doc_id)
+        return others[0] if others else None
+
+
+def resolve_twins(entries: list[PlanEntry], rules: Rules) -> list[PlanEntry]:
+    """Entries in plan order, with twins resolved (see the module docstring).
+    Non-`paper` entries pass through untouched, in place."""
+    papers = [e for e in entries if e.action == "paper"]
+    parent = {e.doc_id: e.doc_id for e in papers}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for key in ("sha256", "orig"):
+        first: dict[str, str] = {}
+        for e in papers:
+            k = e.sha256 if key == "sha256" else str(e.evidence.get("original_url") or e.url)
+            if not k:
+                continue
+            if k in first:
+                parent[find(e.doc_id)] = find(first[k])
+            else:
+                first[k] = e.doc_id
+    groups: dict[str, list[PlanEntry]] = defaultdict(list)
+    for e in papers:
+        groups[find(e.doc_id)].append(e)
+
+    decided: dict[str, list[PlanEntry]] = {}
+    for root, members in groups.items():
+        if len(members) == 1:
+            continue
+        if len({m.sha256 for m in members}) > 1:
+            for m in members:
+                m.action = "unresolved"
+                m.candidates = []
+                m.evidence["reason"] = "twin-sha-mismatch"
+            continue
+
+        def rank(m: PlanEntry):
+            url = str(m.evidence.get("original_url") or m.url)
+            carries = m.number is not None and filename_carries(m.number, url, rules)
+            return (0 if carries else 1, m.date or "9999", m.doc_id)
+
+        members.sort(key=rank)
+        winner = members[0]
+        for m in members[1:]:
+            m.action = "retire"
+            m.candidates = [f"duplicate-of:{winner.doc_id}"]
+            m.match = "twin"
+            same = _same_number(m.number, winner.number)
+            m.review = not same
+            m.evidence.update(action="retire", match="twin", owner=winner.doc_id, review=m.review)
+        decided[winner.doc_id] = members[1:]
+
+    out: list[PlanEntry] = []
+    moved = {m.doc_id for ms in decided.values() for m in ms}
+    for e in entries:
+        if e.doc_id in moved:
+            continue
+        out.append(e)
+        out.extend(decided.get(e.doc_id, []))
+    return out
