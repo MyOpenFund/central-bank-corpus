@@ -99,8 +99,8 @@ def test_ca_old_forms_from_index():
     index = [(old, "20131002152924", "D"),
              ("http://www.bankofcanada.ca/wp-content/uploads/2010/02/wp03-35.pdf", "2013", "E")]
     row = _row("https://doi.org/10.34989/swp-2003-34", "bocawp", "03-34", 2003)
-    res, _ = _resolve(row, ca_old_forms="required",
-                      ca_index={2010: index, 2003: [], 2004: []})
+    res, session = _resolve(row, ca_old_forms="required", ca_index={2010: index})
+    assert not any("uploads%2F2003" in u for u in session.calls)      # before the first year
     assert old in res.url_forms
     assert not any("wp03-35" in u for u in res.url_forms)
 

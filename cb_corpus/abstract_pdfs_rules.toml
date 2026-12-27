@@ -53,6 +53,8 @@ sections_link_text = ["View the Paper"]
 # the next one. One query per year and run (the whole folder is too big for CDX).
 ca_old_forms_prefix = "www.bankofcanada.ca/wp-content/uploads/{yyyy}/"
 ca_bulk_upload_years = [2010]
+# The site's upload folders start with the bulk year: older years hold nothing.
+ca_upload_first_year = 2010
 
 # Host family of a document_url (after host_rewrites): host suffix -> family.
 [hosts]

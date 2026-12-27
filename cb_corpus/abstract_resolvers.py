@@ -217,6 +217,9 @@ def _ca_index(ctx: ResolveCtx, number: PaperNumber) -> Optional[list[tuple[str, 
     years = set(ctx.rules.g("ca_bulk_upload_years", []))
     if number.year:
         years |= {number.year, number.year + 1}
+    first = ctx.rules.g("ca_upload_first_year")
+    if first:
+        years = {y for y in years if y >= int(first)}
     out: list[tuple[str, str, str]] = []
     for y in sorted(years):
         if y in ctx.ca_index_errors:
