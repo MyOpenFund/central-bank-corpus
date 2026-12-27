@@ -488,13 +488,16 @@ def run_wp_migrate(bank_codes: Optional[Iterable[str]] = None,
                 apply_change(row, c)
                 updates[row["doc_id"]] = row
         # Safety rails: every change matched a row; every update landed.
-        assert len(updates) == len(change_by_id), (
-            f"matched {len(updates)} != {len(change_by_id)} changes (doc_id mismatch?)")
+        # Exceptions, not asserts: `python -O` removes asserts.
+        if len(updates) != len(change_by_id):
+            raise RuntimeError(
+                f"matched {len(updates)} != {len(change_by_id)} changes (doc_id mismatch?)")
         n = storage.rewrite_manifest(updates)
-        assert n >= len(updates), (
-            f"replaced {n} < {len(updates)} updates (>= because a bank file "
-            f"with historical duplicate doc_id lines replaces/counts every "
-            f"matching line)")
+        if n < len(updates):
+            raise RuntimeError(
+                f"replaced {n} < {len(updates)} updates (>= because a bank file "
+                f"with historical duplicate doc_id lines replaces/counts every "
+                f"matching line)")
         print(f"MIGRATED {n} row(s) in place "
               f"(doc_id/sha256/local_path untouched)", file=sys.stderr)
     return results
