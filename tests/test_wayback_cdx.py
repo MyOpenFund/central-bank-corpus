@@ -113,3 +113,69 @@ def test_fragment_is_stripped_from_the_cdx_target_only():
     assert _params(f.queries[0])["url"] == ["https://x.example/dir/"]
     f = _Rec([["timestamp"], ["20200101000000"]])
     assert wayback_for_url(f, target).endswith("id_/" + target)
+
+
+# -- TASK-175: oldest captures and the raising prefix index -------------------------
+
+class _CdxFake:
+    def __init__(self, answers):
+        self.answers = answers           # target url (or prefix) -> rows | Exception | str
+        self.calls = []
+
+    def get_text(self, url):
+        from urllib.parse import parse_qs, urlsplit
+        self.calls.append(url)
+        target = parse_qs(urlsplit(url).query)["url"][0]
+        ans = self.answers.get(target, [])
+        if isinstance(ans, Exception):
+            raise ans
+        return ans if isinstance(ans, str) else __import__("json").dumps(ans)
+
+
+def test_oldest_first_keeps_earliest_per_digest_and_caps():
+    from cb_corpus.sources.wayback import pdf_captures_oldest
+    t = "https://www.federalreserve.gov/pubs/feds/2005/200533/200533pap.pdf"
+    f = _CdxFake({t: [["timestamp", "digest"], ["20160101000000", "A"],
+                      ["20130101000000", "A"], ["20190101000000", "C"],
+                      ["20140101000000", "B"]]})
+    assert pdf_captures_oldest(f, t, max_captures=2) == [
+        ("20130101000000", "A"), ("20140101000000", "B")]
+    assert pdf_captures_oldest(f, t, max_captures=10) == [
+        ("20130101000000", "A"), ("20140101000000", "B"), ("20190101000000", "C")]
+
+
+def test_oldest_zero_captures_is_empty_list():
+    from cb_corpus.sources.wayback import pdf_captures_oldest
+    assert pdf_captures_oldest(_CdxFake({}), "https://x/a.pdf", max_captures=3) == []
+
+
+def test_oldest_cdx_error_raises_unavailable():
+    from cb_corpus.sources.wayback import CdxUnavailable, pdf_captures_oldest
+    f = _CdxFake({"https://x/a.pdf": RuntimeError("blocked")})
+    with pytest.raises(CdxUnavailable):
+        pdf_captures_oldest(f, "https://x/a.pdf", max_captures=3)
+
+
+def test_oldest_cdx_html_page_raises_unavailable():
+    """archive.org answers its "Temporarily Offline" HTML page with a 200:
+    that is not "no capture"."""
+    from cb_corpus.sources.wayback import CdxUnavailable, pdf_captures_oldest
+    f = _CdxFake({"https://x/a.pdf": "<html><title>Internet Archive: Temporarily Offline"})
+    with pytest.raises(CdxUnavailable):
+        pdf_captures_oldest(f, "https://x/a.pdf", max_captures=3)
+
+
+def test_prefix_index_rows_and_errors():
+    from cb_corpus.sources.wayback import CdxUnavailable, pdf_prefix_index
+    p = "www.bankofcanada.ca/wp-content/uploads/"
+    f = _CdxFake({p: [["original", "timestamp", "digest"],
+                      ["http://www.bankofcanada.ca/wp-content/uploads/2010/02/wp03-34.pdf",
+                       "20131002152924", "D1"]]})
+    assert pdf_prefix_index(f, p, mime="application/pdf") == [
+        ("http://www.bankofcanada.ca/wp-content/uploads/2010/02/wp03-34.pdf",
+         "20131002152924", "D1")]
+    from urllib.parse import parse_qs, urlsplit
+    q = parse_qs(urlsplit(f.calls[0]).query)
+    assert q["matchType"] == ["prefix"]
+    with pytest.raises(CdxUnavailable):
+        pdf_prefix_index(_CdxFake({p: RuntimeError("down")}), p, mime="application/pdf")

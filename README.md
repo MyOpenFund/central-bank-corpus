@@ -429,12 +429,77 @@ rows differ in bank or doc type, is reported as `undecided` and left out of the 
 Outcomes per row (JSON on stdout, `data/reports/replace_artifact.csv`): `replaced` /
 `would-replace`, `retired` / `would-retire`, `already-fixed` / `already-retired` (a rerun
 changes nothing), `unresolved` (every candidate failed, nothing written), `duplicate-of:…`,
-`error` (unknown doc_id or action, refused owner, ...). A rerun says `already-fixed` only
+`error` (unknown doc_id or action, refused owner, ...); for the TASK-175 actions below,
+`swapped` / `would-swap`, `rendered` / `would-render`, `changed-since-plan`,
+`row-changed-since-plan`, `fetch-failed` and `orphan-move-failed` (the row is swapped but
+its stale page could not be moved). A rerun says `already-fixed` only
 if the winning candidate still serves the same bytes: a live URL whose file changed since
 (a revision, a regenerated PDF) is replaced again, with one more history entry. Exit 0 when
-the plan ran, 1 when the plan itself is unusable. The dry run fetches the candidates but
+the plan ran, 3 when a row ended `error`, `changed-since-plan`, `row-changed-since-plan`,
+`fetch-failed` or `orphan-move-failed`, 1 when the plan itself is unusable. The dry run fetches the candidates but
 writes only the report, line by line (a killed run leaves a partial report). The plan is
 read as UTF-8 (a BOM is accepted); doc_ids are stripped and lowercased.
+
+
+### Maintenance: abstract pages to papers (TASK-175)
+
+About 3,500 rows (most D1 working papers found through RePEc: Fed FEDS/IFDP, Bank of
+Canada, SNB, RBA, ...) store the paper's **abstract page** (`text/html`), not the paper; the
+RAG cannot read them. Two steps, per bank, the second one reviewed:
+
+```bash
+python -m cb_corpus abstract-pdfs --bank us     # read-only: reports/abstract_pdfs/us_plan.csv,
+                                                #   us_evidence.jsonl, cache/<sha256>.pdf
+python -m cb_corpus replace-artifact --plan data/reports/abstract_pdfs/us_plan.csv \
+    --evidence data/reports/abstract_pdfs/us_evidence.jsonl \
+    --cache-dir data/reports/abstract_pdfs/cache          # dry-run, then the same with --write
+```
+
+`abstract-pdfs` reads each row's page politely (project User-Agent, `--min-delay` 2 s per
+host, robots.txt obeyed, a challenge answer such as AWS WAF's is a failure and never worked
+around, a host is stopped after `--stop-after-refusals` 5 refusals in a row) and decides,
+per row, with the rules of `cb_corpus/abstract_pdfs_rules.toml` (number shapes and PDF file
+names per series, non-paper words, host families, ...):
+
+- **retire** onto the row that already holds the paper: same URL and same paper number;
+  same title and same number; or the same bytes. A different number is never a duplicate
+  (FEDS 2008-30 and 2010-19 are earlier versions of 2014-24 and keep their own rows);
+- **paper**: the PDF the page links to whose file name carries the paper's number (from the
+  row's IDEAS `source_url`) and whose first `--title-pages` pages hold the title
+  (`--title-min-overlap` of its words within one window, or the whole title as a phrase
+  for titles under `--title-min-tokens` words). The **oldest** Wayback capture that passes,
+  over every known URL of the file, wins (point-in-time); the live file only when the
+  index answered and no capture passed (`--live-fallback`). The capture time and
+  `revision_possible` (capture later than the paper's date by more than
+  `--revision-window-days`) go to the evidence and then to the row. Bank of Canada: the
+  record id comes from the doi.org redirect and the files from the repository's OAI-PMH
+  interface (its record pages are behind a bot challenge and are never requested); old
+  bankofcanada.ca file URLs come from the Wayback index of their upload year;
+- **render-page** / **render-sections**: no PDF at all (BoJ pages, ECB pages, old RBA papers
+  whose PDF is dead: their section pages, joined in order);
+- **unresolved** (evidence only, with a reason): no matching PDF, no text layer (scans),
+  title mismatch, robots, the stored file no longer hashing to the row, ...; and the
+  transient ones that make the run exit 3 (rerun later): Wayback unavailable (an index
+  that does not answer, or an older capture that cannot be read: a newer version or the
+  live file is never taken in its place), a stopped host, a fetch failure, a challenge,
+  an error on one row (`planner-error:…`; the other rows are planned).
+
+Redirects are followed hop by hop through the same checks; `--wayback-timeout` (300 s)
+bounds one web.archive.org answer (a year of Bank of Canada uploads takes ~100 s). A run
+on `--doc-ids` writes `<bank>_subset_plan.csv` / `_evidence.jsonl`, never the bank's own
+files. A progress line goes to stderr every 50 rows.
+
+The dates of a row never change; a date seen on the way (OAI record) is in the evidence.
+`replace-artifact` writes the PDF as a new file `<dir>/<doc_id>.pdf` (the abstract page is
+kept) and updates the row under the lock: for `paper`, `mime_type` application/pdf,
+`sha256` the PDF's, `html_path` removed, the page in `abstract_path`, `artifact_origin`,
+`artifact_url`, `artifact_captured_at`, `capture_lag_days`, `revision_possible`; for a
+rendering, the rendered-row convention (`html_path` = the page, `sha256` the page's). The
+previous `html_path` file goes to `raw_orphans/`. It refuses bytes other than the planned
+ones (`changed-since-plan`) and a row changed since the plan (`row-changed-since-plan`),
+both exit 3. Remove the cache after a clean write. `convert-html` and `retry-html` skip D1
+rows by default (`--skip-doctypes`): rendering an abstract page would hide that the paper
+is missing.
 
 ### Maintenance: migrate-document-url (one-shot, 2026-11-19)
 
@@ -533,6 +598,12 @@ python -m cb_corpus repec --banks ecb,us --download
 # Working Papers v3 — replace RePEc month-dates with native bank-site day-dates
 python -m cb_corpus wp-migrate --banks ecb,us,jp,gb,de            # dry-run report + CSV
 python -m cb_corpus wp-migrate --banks ecb,us,jp,gb,de --write    # apply (metadata only)
+# Date guards (default on): a row keeps its date when the native one may be wrong for the
+# stored text -- pdf_meta day, revised file (revised/updated/_v2/_Rev), re-upload (> --max-later-days
+# 365, later than the next paper numbers by > --seq-max-days 150, or a stored /system/files/YYYY-MM/
+# upload month > --max-upload-gap-months 1 away), or a move earlier than --max-earlier-days 31.
+# The CSV's date_guard column says why. --exclude FILE leaves listed doc_ids alone; "off" disables a limit.
+python -m cb_corpus wp-migrate --banks fr,se --exclude exclude.txt --max-earlier-days 31
 # Recover the day for legacy / month-precision rows -> committed, replayable index
 python -m cb_corpus wp-dates --write
 
@@ -649,7 +720,10 @@ cb_corpus/
   recover.py         recover-downloads (inventory-driven Wayback recovery)
   orphans.py         sweep-orphans (quarantine on-disk duplicates)
   pdf_audit.py       audit-pdfs (stored PDFs against the content check, read-only)
-  replace_artifact.py  replace-artifact (re-fetch or retire a bad artifact from a plan CSV)
+  replace_artifact.py  replace-artifact (re-fetch, retire, or swap an abstract page for its paper, from a plan CSV)
+  abstract_pdfs.py   abstract-pdfs (TASK-175 planner: abstract pages -> papers, read-only)
+  abstract_rules.py, abstract_pdfs_rules.toml, abstract_resolvers.py, abstract_dupes.py,
+  abstract_types.py, paper_check.py, polite.py   its rules, resolvers, duplicates, paper check, polite fetcher
   url_duplicates.py    url-duplicates (rows sharing one document URL, and their retire plan)
   document_url_migrate.py  migrate-document-url (one-shot: stored key pdf_url -> document_url)
   contract_migrate.py  migrate-contract (one-shot: stored rows -> documents contract)

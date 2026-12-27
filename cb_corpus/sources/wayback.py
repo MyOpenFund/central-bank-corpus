@@ -133,6 +133,65 @@ def pdf_captures(fetcher: Fetcher, url: str, *, max_captures: int) -> list[str]:
     return out
 
 
+class CdxUnavailable(RuntimeError):
+    """The CDX index could not be read (network error, an HTTP error, or an
+    answer that is not CDX JSON, such as archive.org's "Temporarily Offline"
+    page). Never the same as "no capture" (TASK-175, spec §5.5)."""
+
+
+def _cdx_rows(fetcher, query: str) -> list[list[str]]:
+    try:
+        text = fetcher.get_text(query)
+    except Exception as exc:  # noqa: BLE001 - every failure is "unavailable"
+        raise CdxUnavailable(f"CDX unreachable: {exc}") from exc
+    try:
+        rows = json.loads(text) if (text or "").strip() else []
+    except ValueError as exc:
+        raise CdxUnavailable(f"CDX answer is not JSON: {(text or '')[:80]!r}") from exc
+    if not isinstance(rows, list):
+        raise CdxUnavailable("CDX answer is not a list")
+    return [r for r in rows[1:] if isinstance(r, list) and r] if rows else []
+
+
+def pdf_captures_oldest(fetcher, url: str, *, max_captures: int,
+                        mime: str = "application/pdf") -> list[tuple[str, str]]:
+    """[(timestamp, digest)] of the HTTP-200 captures of ONE exact url,
+    OLDEST first (TASK-175: the first published version, point-in-time).
+    Per payload digest only the EARLIEST timestamp is kept, and the cap
+    keeps the oldest `max_captures`. Raises CdxUnavailable when the index
+    cannot be read; [] means archive.org answered with no capture. The
+    newest-first `pdf_captures` (replace-artifact's `wayback`) is unchanged."""
+    if max_captures < 1:
+        raise ValueError("max_captures must be >= 1")
+    q = (f"{CDX}?url={_cdx_target(url)}&filter=statuscode:200&filter=mimetype:{mime}"
+         f"&output=json&fl=timestamp,digest")
+    rows = sorted(_cdx_rows(fetcher, q), key=lambda r: r[0])
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for r in rows:
+        digest = r[1] if len(r) > 1 else ""
+        if digest and digest in seen:
+            continue
+        seen.add(digest)
+        out.append((r[0], digest))
+        if len(out) >= max_captures:
+            break
+    return out
+
+
+def pdf_prefix_index(fetcher, prefix: str, *, mime: str = "application/pdf",
+                     collapse_urlkey: bool = False) -> list[tuple[str, str, str]]:
+    """[(original, timestamp, digest)] of every HTTP-200 `mime` capture under
+    `prefix` (CDX prefix match), in CDX order. Unlike `cdx_pdfs`, a failure
+    RAISES CdxUnavailable instead of returning []: the TASK-175 planner must
+    not read "index unreadable" as "no old copy" (spec §5.5)."""
+    q = (f"{CDX}?url={_cdx_target(prefix)}&matchType=prefix&filter=statuscode:200"
+         f"&filter=mimetype:{mime}&output=json&fl=original,timestamp,digest"
+         + ("&collapse=urlkey" if collapse_urlkey else ""))
+    return [(r[0], r[1] if len(r) > 1 else "", r[2] if len(r) > 2 else "")
+            for r in _cdx_rows(fetcher, q)]
+
+
 def wayback_for_url(fetcher: Fetcher, url: str) -> Optional[str]:
     """Latest archived PDF snapshot (raw-bytes URL) for ONE exact url, or None.
 

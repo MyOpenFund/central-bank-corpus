@@ -25,8 +25,15 @@ def _ext_swap(path: Path, new_ext: str) -> Path:
     return path.with_suffix(new_ext)
 
 
+#: Doc types convert-html and retry-html leave alone by default (TASK-175): a
+#: D1 text/html row is a working-paper abstract page whose paper
+#: `abstract-pdfs` finds; rendering the abstract would hide that gap.
+DEFAULT_SKIP_DOCTYPES = ("D1",)
+
+
 def convert_existing(config: Optional[Config] = None,
-                     dry_run: bool = False, resolver=None) -> dict[str, int]:
+                     dry_run: bool = False, resolver=None,
+                     skip_doctypes: tuple = DEFAULT_SKIP_DOCTYPES) -> dict[str, int]:
     """Convert every text/html entry in the manifest to PDF.
 
     Returns {status: count}. Statuses:
@@ -38,6 +45,7 @@ def convert_existing(config: Optional[Config] = None,
                       PDF check (no .pdf is left behind either way).
       no-text       - a BIS speech page (TASK-74.1) without its speech text;
                       row untouched.
+      skip-doctype  - a doc type in `skip_doctypes` (default D1, TASK-175).
       refused       - URL refused by the render guard (htmlpdf.render_allowed:
                       private network, non-http scheme, ...); Chrome never
                       launched, row untouched. Always present (also in dry run).
@@ -58,6 +66,9 @@ def convert_existing(config: Optional[Config] = None,
     # (10x speedup vs fresh tempdir per render).
     with tempfile.TemporaryDirectory(prefix="cbc_chrome_convert_") as udd:
         for row in snapshot:
+            if row.get("mime_type") == "text/html" and row.get("doc_type") in skip_doctypes:
+                counts["skip-doctype"] = counts.get("skip-doctype", 0) + 1
+                continue
             status = _convert_one(row, user_data_dir=udd, dry_run=dry_run,
                                   cfg=cfg, resolver=resolver)
             counts[status] = counts.get(status, 0) + 1
