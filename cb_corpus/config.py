@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 import sys
 from dataclasses import dataclass, field
@@ -137,12 +138,35 @@ def _user_agent() -> str:
     return f"central-bank-corpus/0.2 (+{contact})"
 
 
+def _host_delays(raw: object) -> dict[str, float]:
+    """`Config.host_min_delay_seconds`, checked: a domain that never matches or
+    a delay that is not one would silently leave the site at the short delay."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"Config.host_min_delay_seconds must be a dict, got {raw!r}")
+    out: dict[str, float] = {}
+    for domain, seconds in raw.items():
+        name = domain.lower().strip(".") if isinstance(domain, str) else ""
+        if not name or set(name) & set("/: "):
+            raise ValueError(f"Config.host_min_delay_seconds: not a domain: {domain!r}")
+        if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                or not math.isfinite(seconds) or seconds < 0):
+            raise ValueError(f"Config.host_min_delay_seconds[{domain!r}] must be a number "
+                             f"of seconds, 0 or more, got {seconds!r}")
+        out[name] = seconds
+    return out
+
+
 @dataclass
 class Config:
     data_dir: Path = Path("./data")
     user_agent: str = field(default_factory=_user_agent)
     # Minimal anti-ban throttle per host (NOT politeness — kept low on purpose).
     min_delay_seconds: float = 0.5
+    # Domain (subdomains included) -> seconds between two requests to one host,
+    # when longer than `min_delay_seconds`. The two sites whose robots.txt asks
+    # for `Crawl-delay: 5` (Marc, 2026-12-27, TASK-209); {} = no exception.
+    host_min_delay_seconds: dict[str, float] = field(
+        default_factory=lambda: {"ecb.europa.eu": 5.0, "bancaditalia.it": 5.0})
     timeout: float = 30.0          # per-request connect/read (inactivity) timeout
     download_timeout: float = 90.0  # TOTAL deadline for a body download (defeats
                                     # slow-trickle hosts that never trip `timeout`)
@@ -316,6 +340,16 @@ class Config:
         "fec0::/10", "64:ff9b::/96", "2002::/16", "::/96",
     )
 
+    def delay_for(self, host: str) -> float:
+        """Seconds between two requests to `host` (a port is ignored): the
+        longer of `min_delay_seconds` and the delay of its closest domain."""
+        labels = host.lower().rsplit(":", 1)[0].split(".")
+        for i in range(len(labels)):
+            own = self.host_min_delay_seconds.get(".".join(labels[i:]))
+            if own is not None:
+                return max(self.min_delay_seconds, own)
+        return self.min_delay_seconds
+
     def __post_init__(self) -> None:
         # Normalize retry_http_4xx (a list from a caller is fine) and reject
         # anything that is not an iterable of ints, with a clear message.
@@ -336,6 +370,7 @@ class Config:
                 f"Config.retry_http_4xx must contain only 4xx codes (400-499), "
                 f"got {outside!r} in {raw!r}")
         self.retry_http_4xx = codes
+        self.host_min_delay_seconds = _host_delays(self.host_min_delay_seconds)
         check_max_pages(self.repec_max_pages, "Config.repec_max_pages")
 
         nets = self.render_blocked_networks

@@ -638,7 +638,8 @@ run(dry_run=False, max_rounds=3)    # native A/B/E/F per bank (converges)
    User-Agent of every request — it's how central-bank webmasters reach *you* (not the
    project) about *your* crawls; part of being a polite crawler. Without it, the UA points
    to this repository. Throughput is bounded by politeness
-   (`min_delay_seconds`, default 0.5 s/domain); the rate limit is **per-host**, so banks on
+   (`min_delay_seconds`, default 0.5 s/domain; `host_min_delay_seconds`, 5 s for the ECB and
+   Banca d'Italia, as their robots.txt asks); the rate limit is **per-host**, so banks on
    different domains crawl in parallel.
 2. **Validate on a small window first.** Parsers were written to each site's documented markup,
    not all validated against live HTML. Dry-run one or two banks before a full crawl:

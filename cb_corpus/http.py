@@ -2,7 +2,8 @@
 
 This layer is intentionally NOT polite: robots.txt is ignored, the per-host
 delay is set low (0.5s default) just to avoid getting hard-banned. The only
-purpose is to scrape reliably.
+purpose is to scrape reliably. Exception: the sites of
+`Config.host_min_delay_seconds` get the 5 s their robots.txt asks for.
 """
 from __future__ import annotations
 
@@ -178,7 +179,7 @@ class Fetcher:
     def _throttle(self, host: str) -> None:
         last = self._last_hit.get(host)
         if last is not None:
-            wait = self.cfg.min_delay_seconds - (time.monotonic() - last)
+            wait = self.cfg.delay_for(host) - (time.monotonic() - last)
             if wait > 0:
                 time.sleep(wait)
         self._last_hit[host] = time.monotonic()
