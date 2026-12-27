@@ -94,9 +94,18 @@ class MigrateGuards:
       (``date_source == "pdf_meta"``, ``date_precision == "day"``, written by
       ``wp-dates``) is kept. Reason ``pdf-meta-day``.
     - ``revised_pattern``: a revision marker in the row's or the native
-      record's file name. The Riksbank listing dates a revised file sometimes
-      at the revision, sometimes at the first publication, so neither date is
+      record's file name (``revised``, ``updated``, ``_v2``, ``_Rev``). The
+      Riksbank listing dates a revised file sometimes at the revision,
+      sometimes at the first publication, and fr WP779's ``wp779_-_v2.pdf``
+      is dated a month after the original was online, so neither date is
       safe. Reason ``revised-file``.
+    - ``upload_folder_pattern`` / ``max_upload_gap_months``: the stored
+      file's upload month, read from its URL (fr ``/system/files/YYYY-MM/``),
+      more than this many months away from the native date. Later: the
+      stored text is a later upload than the date (fr WP1013_0, uploaded
+      2026-06, dated 2025-10-03). Earlier: the file was online before the
+      native date, a re-upload date (WP988, stored from 2025-03, dated
+      2025-07-28). Reason ``upload-month``.
     - ``max_later_days``: a move later than this is a site re-upload date
       (fr wp746-762 -> 2022-12-05, WP592 2016 -> 2025-09-22). Reason
       ``later>{N}d``.
@@ -108,16 +117,24 @@ class MigrateGuards:
       Reason ``out-of-sequence``.
     - ``max_earlier_days``: a move earlier than this is flagged for a look,
       not applied. Reason ``earlier>{N}d``.
+    - ``title_needs_native_number``: banks where a title-tier match is
+      refused when the native file name carries no number to check (fr, se:
+      the number is always in the name, so its absence means another file).
+      Elsewhere (us appendix PDFs) only a different number refuses.
     - ``exclude_doc_ids``: rows the migration leaves alone entirely (no date,
       no handle, no alt URL). Empty by default; read from ``--exclude FILE``.
     """
     keep_pdf_meta_day: bool = True
-    revised_pattern: Optional[str] = r"revised|updated"
+    revised_pattern: Optional[str] = (
+        r"revised|updated|(?:^|[-_ ])v\d{1,2}(?:[-_. ]|$)|[-_ ]rev(?:[-_. ]|$)")
+    upload_folder_pattern: Optional[str] = r"/system/files/(\d{4})-(\d{2})/"
+    max_upload_gap_months: Optional[int] = 1
     max_later_days: Optional[int] = 365
     max_earlier_days: Optional[int] = 31
     seq_window: int = 6
     seq_min_neighbours: int = 4
     seq_max_days: Optional[int] = 150
+    title_needs_native_number: frozenset = frozenset({"fr", "se"})
     exclude_doc_ids: frozenset = frozenset()
 
 
@@ -175,6 +192,12 @@ def date_guards(row: dict, native, native_key, seq_median: dict,
             re.search(guards.revised_pattern, _basename(u), re.I)
             for u in (row.get(URL_KEY), native.document_url)):
         reasons.append("revised-file")
+    if guards.upload_folder_pattern and guards.max_upload_gap_months is not None:
+        m = re.search(guards.upload_folder_pattern, row.get(URL_KEY) or "")
+        if m:
+            gap = abs((int(m.group(1)) * 12 + int(m.group(2))) - (new.year * 12 + new.month))
+            if gap > guards.max_upload_gap_months:
+                reasons.append("upload-month")
     if old is not None:
         delta = (new - old).days
         if guards.max_later_days is not None and delta > guards.max_later_days:
@@ -296,8 +319,10 @@ def build_report(bank: str, fetcher: Fetcher,
             # Rule 5: a title match must agree with the row's paper number
             # (wp869 "Update of MAPI" is not dt-637). A row with no number
             # (de EconStor copies) keeps the title-only rule.
+            native_key = key_from_pdf(native.document_url) if native is not None else None
             if (native is not None and bank in _KEY_IS_NUMBER and key is not None
-                    and key_from_pdf(native.document_url) != key):
+                    and (native_key != key if native_key is not None
+                         else bank in guards.title_needs_native_number)):
                 summary["title_number_mismatch"] += 1
                 continue
         if native is None:
@@ -327,9 +352,11 @@ def build_report(bank: str, fetcher: Fetcher,
             "new_date": new_date,
             "native_date": native.date.isoformat() if native.date else "",
             "date_guard": ";".join(reasons),
-            # the native source's own precision (e.g. Fed papers without a confirmed
-            # day, or revisions outside the listing month, stay "month")
-            "date_precision": native.date_precision,
+            # the precision the row will carry: the native source's own when its
+            # date is applied (Fed papers without a confirmed day stay "month"),
+            # else the row's
+            "date_precision": (native.date_precision if use_native
+                               else row.get("date_precision") or ""),
             # False when the native record has no date or a guard kept the
             # row's date: apply_change then leaves date / date_precision /
             # date_source untouched (alt URL + handle only)
@@ -405,7 +432,16 @@ def run_wp_migrate(bank_codes: Optional[Iterable[str]] = None,
             c["bank"] = bank
         all_changes.extend(changes)
         results[bank] = summary
-        print(f"{bank}: {summary} (proposed date fixes: {len(changes)})")
+        applied = sum(1 for c in changes if c.get("date_from_native"))
+        print(f"{bank}: {summary} (proposed changes: {len(changes)}; "
+              f"date applied {applied}, date kept {len(changes) - applied})")
+
+    if guards is not None and guards.exclude_doc_ids:
+        known = {r.get("doc_id") for r in storage.iter_manifest()}
+        unknown = sorted(guards.exclude_doc_ids - known)
+        if unknown:
+            print(f"WARNING: {len(unknown)} excluded doc_id(s) not in the manifest: "
+                  f"{', '.join(unknown[:10])}", file=sys.stderr)
 
     if all_changes:
         out = csv_path or str(cfg.reports_dir / "wp_migrate.csv")

@@ -270,14 +270,24 @@ def _main(argv: list[str] | None) -> int:
     # its date and the CSV's date_guard column says why. "off" disables a limit.
     wm.add_argument("--exclude", default="",
                     help="file of doc_ids to leave alone (one per line, # comments)")
-    wm.add_argument("--max-earlier-days", type=_days_or_off, default=31,
-                    help="flag, not apply, a move earlier than N days (default 31; off)")
-    wm.add_argument("--max-later-days", type=_days_or_off, default=365,
-                    help="keep the date when the move is later than N days: a site "
-                         "re-upload (default 365; off)")
-    wm.add_argument("--seq-max-days", type=_days_or_off, default=150,
-                    help="keep the date when it is N days later than the median of "
-                         "the neighbouring paper numbers (default 150; off)")
+    from .wp_migrate import MigrateGuards as _G
+    _g = _G()
+    wm.add_argument("--max-earlier-days", type=_days_or_off, default=_g.max_earlier_days,
+                    help=f"flag, not apply, a move earlier than N days "
+                         f"(default {_g.max_earlier_days}; off)")
+    wm.add_argument("--max-later-days", type=_days_or_off, default=_g.max_later_days,
+                    help=f"keep the date when the move is later than N days: a site "
+                         f"re-upload (default {_g.max_later_days}; off)")
+    wm.add_argument("--seq-max-days", type=_days_or_off, default=_g.seq_max_days,
+                    help=f"keep the date when it is N days later than the median of "
+                         f"the next paper numbers (default {_g.seq_max_days}; off)")
+    wm.add_argument("--seq-window", type=int, default=_g.seq_window,
+                    help=f"how many next paper numbers the sequence check reads "
+                         f"(default {_g.seq_window})")
+    wm.add_argument("--max-upload-gap-months", type=_days_or_off,
+                    default=_g.max_upload_gap_months,
+                    help=f"keep the date when the stored file's upload month is more "
+                         f"than N months from it (default {_g.max_upload_gap_months}; off)")
 
     cm = sub.add_parser("c2-migrate",
                         help="One-shot enrichment of ecb C2 rows from the foedb DB "
@@ -540,11 +550,17 @@ def _main(argv: list[str] | None) -> int:
 
     if args.cmd == "wp-migrate":
         from . import wp_migrate
+        try:
+            excluded = (wp_migrate.read_exclude_file(args.exclude)
+                        if args.exclude else frozenset())
+        except OSError as exc:
+            print(f"error: --exclude: {exc}", file=sys.stderr)
+            return 2
         guards = wp_migrate.MigrateGuards(
             max_earlier_days=args.max_earlier_days, max_later_days=args.max_later_days,
-            seq_max_days=args.seq_max_days,
-            exclude_doc_ids=(wp_migrate.read_exclude_file(args.exclude)
-                             if args.exclude else frozenset()))
+            seq_max_days=args.seq_max_days, seq_window=args.seq_window,
+            max_upload_gap_months=args.max_upload_gap_months,
+            exclude_doc_ids=excluded)
         wp_migrate.run_wp_migrate(bank_codes=banks, csv_path=args.csv or None,
                                   write=args.write, guards=guards)
         return 0

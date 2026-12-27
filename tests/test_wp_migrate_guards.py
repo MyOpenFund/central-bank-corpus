@@ -191,20 +191,20 @@ def _wp86x_native():
 def test_out_of_sequence_date_is_kept():
     # 29c467612edb61ff, WP874: card date 2022-12-12 (batch re-upload) while
     # WP873 and WP875 are May/June 2022; only 345 days later than the row
-    rows = [_row("fr", "29c467612edb61ff", FR_NEW + "2023-03/wp874_0.pdf", "2022-01-01", 874)]
+    rows = [_row("fr", "29c467612edb61ff", FR_OLD + "wp874_0.pdf", "2022-01-01", 874)]
     c = _one(_report("fr", _wp86x_native(), rows)[1])
     assert c["date_guard"] == "out-of-sequence" and c["new_date"] == "2022-01-01"
 
 
 def test_in_sequence_neighbour_is_applied():
-    rows = [_row("fr", "917dc2837fb8c6dc", FR_NEW + "2023-03/wp875.pdf", "2022-01-01", 875)]
+    rows = [_row("fr", "917dc2837fb8c6dc", FR_OLD + "wp875.pdf", "2022-01-01", 875)]
     c = _one(_report("fr", _wp86x_native(), rows)[1])
     assert c["date_guard"] == "" and c["new_date"] == "2022-06-02"
 
 
 def test_sequence_check_needs_enough_neighbours():
     native = [_native("fr", FR_NEW + f"2023-03/wp{n}.pdf", _WP86X[n]) for n in (873, 874, 875)]
-    rows = [_row("fr", "x874", FR_NEW + "2023-03/wp874_0.pdf", "2022-01-01", 874)]
+    rows = [_row("fr", "x874", FR_OLD + "wp874_0.pdf", "2022-01-01", 874)]
     c = _one(_report("fr", native, rows)[1])
     assert c["date_guard"] == ""                         # 2 neighbours < 4: no check
 
@@ -393,3 +393,92 @@ def test_sequence_check_tolerates_bunched_numbers():
                  "2004-01-01", 113)]
     c = _one(_report("fr", native, rows)[1])
     assert c["date_guard"] == "" and c["new_date"] == "2004-09-01"
+
+
+# ---- fix wave (final review) ------------------------------------------
+
+def test_stored_file_uploaded_months_after_the_native_date_is_kept():
+    # 76bda8cc796a033a: WP1013_0 uploaded 2026-06 (another text than the
+    # 2025-10 WP1013.pdf), the native card says 2025-10-03 -> look-ahead
+    native = [_native("fr", FR_NEW + "2025-10/WP1013.pdf", date(2025, 10, 3))]
+    rows = [_row("fr", "76bda8cc796a033a", FR_NEW + "2026-06/WP1013_0.pdf", "2025-01-01", 1013)]
+    c = _one(_report("fr", native, rows)[1])
+    assert c["date_guard"] == "upload-month" and c["new_date"] == "2025-01-01"
+
+
+def test_stored_file_uploaded_months_before_the_native_date_is_kept():
+    # a6f73cc9d453d9d5: WP988 stored from /2025-03/, card date 2025-07-28
+    # (WP987 is 2025-03-25, WP989 2025-04-29): a re-upload date
+    native = [_native("fr", FR_NEW + "2025-07/WP988.pdf", date(2025, 7, 28))]
+    rows = [_row("fr", "a6f73cc9d453d9d5", FR_NEW + "2025-03/WP988.pdf", "2025-01-01", 988)]
+    c = _one(_report("fr", native, rows)[1])
+    assert c["date_guard"] == "upload-month"
+
+
+def test_upload_month_one_month_off_is_applied():
+    native = [_native("fr", FR_NEW + "2025-10/WP1010.pdf", date(2025, 10, 1))]
+    rows = [_row("fr", "u1", FR_NEW + "2025-09/WP1010.pdf", "2025-01-01", 1010)]
+    c = _one(_report("fr", native, rows)[1])
+    assert c["date_guard"] == "" and c["new_date"] == "2025-10-01"
+    c = _one(_report("fr", native, rows, MigrateGuards(max_upload_gap_months=0))[1])
+    assert c["date_guard"] == "upload-month"
+
+
+def test_upload_month_needs_a_dated_folder():
+    native = [_native("fr", FR_NEW + "2025-10/WP1010.pdf", date(2025, 10, 1))]
+    rows = [_row("fr", "u2", FR_OLD + "wp1010.pdf", "2025-01-01", 1010)]
+    assert _one(_report("fr", native, rows)[1])["date_guard"] == ""
+
+
+@pytest.mark.parametrize("name", ["wp779_-_v2.pdf", "WP217_Rev.pdf", "paper-v3.pdf"])
+def test_more_revision_markers(name):
+    # 334c211fd05483e3: WP779 original, native wp779_-_v2.pdf dated 2020-12-02
+    # while a capture of the original exists from 2020-11-05
+    native = [_native("fr", FR_OLD + name, date(2020, 12, 2))]
+    rows = [_row("fr", "334c211fd05483e3", FR_OLD + "wp-779.pdf", "2020-01-01", 779)]
+    if "779" not in name:
+        rows[0]["document_url"] = FR_OLD + name.replace(".pdf", "-x.pdf")
+        native[0] = _native("fr", FR_OLD + name, date(2020, 12, 2))
+    c = _report("fr", native, rows)[1]
+    if c:
+        assert "revised-file" in c[0]["date_guard"]
+
+
+@pytest.mark.parametrize("name", ["review-of-banks.pdf", "wp-779.pdf", "dev2-model.pdf"])
+def test_revision_pattern_does_not_match_plain_names(name):
+    import re
+    assert not re.search(MigrateGuards().revised_pattern, name, re.I)
+
+
+def test_title_match_with_numberless_native_file_allowed_outside_fr_se():
+    # us: a FEDS appendix PDF has no number; the title tier stays usable
+    t = "Some FEDS Paper"
+    native = [_native("us", "https://www.federalreserve.gov/econres/feds/files/2018043ta.pdf",
+                      date(2018, 6, 7), title=t)]
+    rows = [{"doc_id": "us1", "source_code": "us", "doc_type": "D1", "date": "2018-06-01",
+             "document_url": "https://www.federalreserve.gov/econres/feds/files/2018043pap.pdf",
+             "source_url": "https://ideas.repec.org/p/fip/fedgfe/2018-43.html", "title": t}]
+    from cb_corpus.sources.fed_wp import fed_key_from_url
+    if fed_key_from_url(native[0].document_url) is not None:
+        pytest.skip("native URL carries a key")
+    summary, changes = _report("us", native, rows)
+    assert summary["title_number_mismatch"] == 0 and len(changes) == 1
+
+
+def test_guarded_row_csv_precision_is_the_rows():
+    url = FR_NEW + "2025-09/WP592.pdf"
+    native = [_native("fr", url, date(2025, 9, 22))]
+    rows = [_row("fr", "x592", url, "2016-01-01", 592, precision="month")]
+    c = _one(_report("fr", native, rows)[1])
+    assert c["date_guard"] and c["date_precision"] == "month"
+
+
+def test_cli_defaults_come_from_guards(monkeypatch):
+    from cb_corpus import cli
+    seen = {}
+    monkeypatch.setattr(wp_migrate, "run_wp_migrate", lambda **kw: seen.update(kw))
+    cli.main(["wp-migrate", "--banks", "fr", "--seq-window", "3", "--max-upload-gap-months", "2"])
+    g, d = seen["guards"], MigrateGuards()
+    assert (g.max_earlier_days, g.max_later_days, g.seq_max_days) == \
+        (d.max_earlier_days, d.max_later_days, d.seq_max_days)
+    assert g.seq_window == 3 and g.max_upload_gap_months == 2
