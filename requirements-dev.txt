@@ -18,3 +18,5 @@ vault-contract @ git+https://github.com/MyOpenFund/vault@12ffd11d15c90c8133dc8c8
 # nightly job never imports it, so the image does not install these two.
 protego>=0.4
 platformdirs>=4
+# tests/test_release_workflow.py reads the workflows.
+pyyaml>=6
