@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from cb_corpus.library import listfile as lf
+from tests import test_replace_artifact_swap as swap
 
 WHEN = datetime(2026, 12, 27, tzinfo=timezone.utc)
 MANIFESTS = Path(__file__).resolve().parents[1] / "data" / "manifest"
@@ -93,6 +94,52 @@ def test_main_link_is_kept_wherever_it_is_and_never_repeated():
     ok = "https://www.bundesbank.de/x.pdf"
     d = doc(source_code="de", document_url=u, alt_urls=[u, ok, ok])
     assert (d.url, d.fallback_urls) == (u, (ok,))
+
+
+# A row whose abstract page got its paper (`replace-artifact`, action `paper`).
+ABSTRACT = "https://fraser.stlouisfed.org/title/feds-1491/risk-models-717921"
+PAPER = "https://fraser.stlouisfed.org/files/docs/feds/1996/199626pap.pdf"
+
+
+def swapped(**kw):
+    return doc(**{"source_code": "us", "doc_type": "D1", "document_url": ABSTRACT,
+                  "alt_urls": [PAPER], "artifact_origin": "paper", "artifact_url": PAPER,
+                  "abstract_path": "raw/us/D1/1996/x.html", **kw})
+
+
+def test_an_abstract_page_with_its_paper_gives_the_paper_only():
+    d = swapped()       # FRASER is no bank's own domain: the harvester checked this very link
+    assert (d.url, d.fallback_urls, d.format, d.stored_as_page) == (PAPER, (), "pdf", False)
+
+
+def test_the_paper_goes_before_the_other_links_of_a_bank():
+    other = "https://www.federalreserve.gov/econres/feds/files/199626pap.pdf"
+    d = swapped(alt_urls=[other, PAPER, "https://libkey.io/x"])
+    assert (d.url, d.fallback_urls) == (PAPER, (other,))
+
+
+@pytest.mark.parametrize("main", [PAPER, "https://www.federalreserve.gov/a.pdf"])
+def test_a_main_link_that_is_a_pdf_is_kept_after_the_paper(main):
+    d = swapped(document_url=main)
+    assert (d.url, *d.fallback_urls) == tuple(dict.fromkeys([PAPER, main]))
+
+
+@pytest.mark.parametrize("kw", [
+    {"artifact_url": None}, {"artifact_url": "ftp://x/y.pdf"}, {"artifact_url": "https://[bad"},
+    {"artifact_url": 3}, {"artifact_origin": "rendered-page"}])
+def test_without_a_usable_paper_link_the_main_link_stays(kw):
+    assert swapped(alt_urls=[], **kw).url == ABSTRACT
+
+
+def test_the_row_the_harvester_really_writes(tmp_path):
+    cfg = swap._setup(tmp_path, [swap._row("d" * 16)])
+    evidence = swap._evidence(tmp_path, cfg, "d" * 16)
+    plan = swap._plan(tmp_path, [["d" * 16, *swap.PAPER_LINE[1:]]])
+    swap._run(cfg, plan, write=True, fetch=swap.Fetch({swap.RAW: swap.PDF}), evidence=evidence)
+    [r] = swap._rows(cfg).values()
+    d = lf.document_from_row(r)
+    assert (d.url, d.fallback_urls, d.format, d.stored_as_page) == (swap.PAP, (), "pdf", False)
+    assert d.sha256 == swap.sha(swap.PDF)
 
 
 # -- writing and reading ---------------------------------------------------
