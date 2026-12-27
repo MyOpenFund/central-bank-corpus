@@ -26,7 +26,7 @@ import sys
 import time
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 from .http import Fetcher, decode_text
@@ -168,6 +168,7 @@ class PoliteFetcher:
                 headers = {k.lower(): v for k, v in r.headers.items()}
                 status = int(r.status_code)
                 r.close()
+                self._last[host] = self.clock()        # the delay counts from the end
             except Exception as exc:  # noqa: BLE001 - network errors are retried
                 last = exc
                 self.sleep(2 ** attempt)
@@ -195,12 +196,27 @@ class PoliteFetcher:
             raise last
         raise FetchFailed(url, None, f"after retries ({type(last).__name__}: {last})")
 
-    def fetch(self, url: str, *, allow_redirects: bool = True) -> Page:
+    def fetch(self, url: str, *, allow_redirects: bool = True,
+              max_redirects: int = 10) -> Page:
         """One polite request. Raises FetchRefused (not requested, challenge,
         stopped host) or FetchFailed (4xx, or 5xx / network after retries).
-        With allow_redirects=False a 3xx is returned as is (status, location)."""
+        With allow_redirects=False a 3xx is returned as is (status, location).
+        Redirects are followed here, hop by hop, so that every hop goes
+        through robots.txt, the stopped-host check and its host's delay."""
         self._gate(url)
-        return self._request(url, allow_redirects=allow_redirects)
+        page = self._request(url, allow_redirects=False)
+        if not allow_redirects:
+            return page
+        current, hops = url, 0
+        while 300 <= page.status < 400 and page.headers.get("location"):
+            hops += 1
+            if hops > max_redirects:
+                raise FetchFailed(url, None, f"more than {max_redirects} redirects")
+            current = urljoin(current, page.headers["location"])
+            self._gate(current)
+            page = self._request(current, allow_redirects=False)
+        page.url, page.final_url, page.redirected = url, current, hops > 0
+        return page
 
     def get_bytes(self, url: str) -> tuple[bytes, str]:
         page = self.fetch(url)
@@ -211,6 +227,10 @@ class PoliteFetcher:
 
     def before_render(self, url: str) -> None:
         """Robots, stopped host and the per-host delay, before Chrome fetches
-        `url` itself."""
+        `url` itself. Call `after_render` when Chrome is done."""
         host = self._gate(url)
         self._wait(host)
+
+    def after_render(self, url: str) -> None:
+        """The host's delay counts from the end of the render."""
+        self._last[urlsplit(url).netloc.lower()] = self.clock()

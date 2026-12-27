@@ -152,7 +152,10 @@ def _paper_page(page: Page, ctx: ResolveCtx) -> tuple[list[str], list[str]]:
     for a in soup.find_all("a", href=True):
         label = " ".join(a.get_text().split()).lower()
         if any(t in label for t in texts):
-            target = _clean(urljoin(page.final_url, a["href"]))
+            try:
+                target = _clean(urljoin(page.final_url, a["href"]))
+            except ValueError:
+                continue
             break
     if target is None:
         return [], []
@@ -164,8 +167,11 @@ def _paper_page(page: Page, ctx: ResolveCtx) -> tuple[list[str], list[str]]:
     sections = [target]
     psoup = BeautifulSoup(decode_text(paper.body), "lxml")
     for a in psoup.find_all("a", href=True):
-        u = _clean(urljoin(paper.final_url, a["href"]))
-        p = urlsplit(u)
+        try:
+            u = _clean(urljoin(paper.final_url, a["href"]))
+            p = urlsplit(u)
+        except ValueError:
+            continue
         if p.path.startswith(base) and p.path != base and p.path.endswith(".html") \
                 and not p.fragment:
             sections.append(u)

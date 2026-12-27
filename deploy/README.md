@@ -246,7 +246,9 @@ pages to papers), one bank per PR, smallest first (gb, fr, jp, es, ecb, au, ch, 
    "--evidence", "/app/data/reports/abstract_pdfs/gb_evidence.jsonl", "--cache-dir",
    "/app/data/reports/abstract_pdfs/cache"]`, then the same with `"--write"`, then once
    more (only `already-fixed` / `already-retired`); put `list-banks` back in the same PR;
-4. `audit-pdfs`, then the vault ingestion and a data-orchestrator run limited to the bank.
+4. `audit-pdfs`, then the vault ingestion and a data-orchestrator run limited to the bank;
+5. remove `reports/abstract_pdfs/cache/` once the bank's write is clean (it holds every
+   chosen PDF, a few GB for us).
 No `convert-html` / `retry-html` while a bank's plan is open.
 
 Maintenance example — policy-dates backfill (see README § Maintenance: policy-dates

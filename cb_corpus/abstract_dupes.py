@@ -210,6 +210,7 @@ def resolve_twins(entries: list[PlanEntry], rules: Rules) -> list[PlanEntry]:
                 m.action = "unresolved"
                 m.candidates = []
                 m.evidence["reason"] = "twin-sha-mismatch"
+                m.evidence["action"] = "unresolved"
             continue
 
         def rank(m: PlanEntry):

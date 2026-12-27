@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import Config
+from .convert import DEFAULT_SKIP_DOCTYPES
 from .htmlpdf import RenderRefused, chrome_print_to_pdf, find_chrome, render_allowed
 from .models import SOURCE_KEY, URL_KEY
 from .sources.bis_speech_text import SpeechTextMissing
@@ -80,7 +81,7 @@ def _try_all_strategies(chrome: str, url: str, pdf_path: Path,
 
 def retry_failed(config: Optional[Config] = None,
                  parallelism: int = 4, resolver=None,
-                 skip_doctypes: tuple = ("D1",)) -> dict[str, int]:
+                 skip_doctypes: tuple = DEFAULT_SKIP_DOCTYPES) -> dict[str, int]:
     """Retry every text/html row in the manifest. Update + write failures.
 
     `parallelism` runs N concurrent Chrome instances (each with its own

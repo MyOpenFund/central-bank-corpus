@@ -216,3 +216,23 @@ def test_host_timeout_override():
     p.fetch(A + "x")
     assert ("https://web.archive.org/cdx", 300.0) in seen
     assert (A + "x", 30.0) in seen
+
+
+def test_redirect_hops_go_through_robots_and_delay():
+    hop = FakeResponse(302, b"", headers={"Location": "https://c.example/private/x"})
+    p, s, _ = _polite({A + "robots.txt": ROBOTS_OK, A + "go": hop,
+                       "https://c.example/robots.txt": FakeResponse(
+                           200, b"User-agent: *\nDisallow: /private/\n")})
+    with pytest.raises(FetchRefused) as exc:
+        p.fetch(A + "go")
+    assert exc.value.reason == "robots-disallowed"
+    assert "https://c.example/private/x" not in [u for u, _ in s.calls]
+
+
+def test_redirect_followed_by_hand():
+    hop = FakeResponse(301, b"", headers={"Location": "/new"})
+    p, s, _ = _polite({A + "robots.txt": ROBOTS_OK, A + "old": hop,
+                       A + "new": FakeResponse(200, b"ok")})
+    page = p.fetch(A + "old")
+    assert page.body == b"ok" and page.final_url == A + "new" and page.redirected
+    assert all(flag is False for u, flag in s.calls if not u.endswith("robots.txt"))

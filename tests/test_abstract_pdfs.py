@@ -322,3 +322,107 @@ def test_cli_wires_options(tmp_path, monkeypatch):
     assert seen["bank"] == "us" and seen["doc_ids"] == {"abc", "def"} and seen["delay"] == 3.0
     assert seen["opts"].live_fallback == "never" and seen["opts"].cache_dir is None
     assert cli.main(["abstract-pdfs", "--bank", "us", "--title-min-overlap", "2"]) == 1
+
+
+def test_unreadable_capture_never_falls_back_to_live(tmp_path):
+    cfg = _setup(tmp_path, [_fed_row()])
+    s = Session(pages={ABS: _page("200533pap.pdf"), PAP: (200, paper("v2"), {}),
+                       raw_url(PAP, "20050801000000"): (503, b"", {})},
+                cdx={PAP: [["timestamp", "digest"], ["20050801000000", "A"]]})
+    summary, plan, ev = _run(cfg, s)
+    assert plan == [] and ev["d1"]["reason"] == "wayback-unavailable"
+    assert summary["degraded"] is True
+
+
+def test_dead_older_capture_sets_review(tmp_path):
+    cfg = _setup(tmp_path, [_fed_row()])
+    s = Session(pages={ABS: _page("200533pap.pdf"), PAP: (200, paper("v2"), {}),
+                       raw_url(PAP, "20050801000000"): (404, b"", {}),
+                       raw_url(PAP, "20060101000000"): (200, paper("v1"), {})},
+                cdx={PAP: [["timestamp", "digest"], ["20050801000000", "A"],
+                           ["20060101000000", "B"]]})
+    _, plan, ev = _run(cfg, s)
+    assert ev["d1"]["action"] == "paper" and ev["d1"]["review"] is True
+    assert ev["d1"]["older_capture_dead"] is True
+
+
+def test_non_dead_failure_never_renders_the_fallback(tmp_path):
+    rba = {"doc_id": "r1", "source_code": "au", "doc_type": "D1", "title": "Monetary Rules",
+           "document_url": "https://www.rba.gov.au/publications/rdp/1979/7903.html",
+           "alt_urls": [], "mime_type": "text/html", "date": "1979-09-01", "year": 1979,
+           "source_url": "https://ideas.repec.org/p/rba/rbardp/rdp7903.html",
+           "local_path": "raw/au/D1/1979/r1.html"}
+    cfg = _setup(tmp_path, [rba])
+    base = "https://www.rba.gov.au/publications/rdp/1979/7903/"
+    s = Session(pages={
+        rba["document_url"]: (200, b'<a href="/publications/rdp/1979/7903/">View the Paper</a>', {}),
+        base: (200, b'<a href="/publications/rdp/1979/pdf/rdp7903.pdf">PDF</a>'
+                    b'<a href="introduction.html">I</a>', {}),
+        "https://www.rba.gov.au/publications/rdp/1979/pdf/rdp7903.pdf": (503, b"", {})})
+    f = Fetcher(Config(max_retries=1))
+    f.session = s
+    polite = PoliteFetcher(f, min_delay=0.0, sleep=lambda x: None)
+    summary = run_abstract_pdfs(cfg, "au", fetcher=polite, rules=RULES,
+                                opts=PlanOpts(cache_dir=None, ca_old_forms="skip"), now=NOW)
+    ev = json.loads(open(cfg.reports_dir / "abstract_pdfs" / "au_evidence.jsonl").readline())
+    assert ev["action"] == "unresolved" and ev["reason"].startswith("fetch-failed")
+    assert summary["degraded"] is True
+
+
+def test_one_bad_row_does_not_lose_the_run(tmp_path, monkeypatch):
+    from cb_corpus import abstract_pdfs as ap
+    cfg = _setup(tmp_path, [_fed_row("a1"), _fed_row("b1")])
+    real = ap.resolve
+
+    def flaky(row, number, ctx):
+        if row["doc_id"] == "a1":
+            raise ValueError("Invalid IPv6 URL")
+        return real(row, number, ctx)
+    monkeypatch.setattr(ap, "resolve", flaky)
+    s = Session(pages={ABS: _page("200533pap.pdf"), PAP: (200, paper("v2"), {})})
+    summary, plan, ev = _run(cfg, s)
+    assert ev["a1"]["reason"] == "planner-error:ValueError"
+    assert ev["b1"]["action"] == "paper" and summary["degraded"] is True
+
+
+def test_unknown_bank_is_refused(tmp_path):
+    cfg = _setup(tmp_path, [_fed_row()])
+    f = Fetcher(Config(max_retries=1))
+    f.session = Session()
+    with pytest.raises(ValueError):
+        run_abstract_pdfs(cfg, "zz", fetcher=PoliteFetcher(f, min_delay=0), rules=RULES,
+                          opts=PlanOpts(cache_dir=None), now=NOW)
+
+
+def test_subset_run_does_not_overwrite_the_bank_plan(tmp_path):
+    cfg = _setup(tmp_path, [_fed_row()])
+    f = Fetcher(Config(max_retries=1))
+    f.session = Session()
+    run_abstract_pdfs(cfg, "us", fetcher=PoliteFetcher(f, min_delay=0, sleep=lambda x: None),
+                      rules=RULES, opts=PlanOpts(cache_dir=None, ca_old_forms="skip"),
+                      doc_ids={"d1"}, now=NOW)
+    assert (cfg.reports_dir / "abstract_pdfs" / "us_subset_plan.csv").exists()
+    assert not (cfg.reports_dir / "abstract_pdfs" / "us_plan.csv").exists()
+
+
+def test_planner_output_runs_through_replace_artifact(tmp_path):
+    """End to end on one data root: plan + evidence + cache -> dry run ->
+    write -> rerun."""
+    from cb_corpus import replace_artifact as ra
+    old = paper("v1")
+    cfg = _setup(tmp_path, [_fed_row()])
+    s = Session(pages={ABS: _page("200533pap.pdf"), PAP: (200, paper("v2"), {}),
+                       raw_url(PAP, "20050801000000"): (200, old, {})},
+                cdx={PAP: [["timestamp", "digest"], ["20050801000000", "A"]]})
+    _run(cfg, s)
+    out = cfg.reports_dir / "abstract_pdfs"
+    kw = dict(evidence_path=out / "us_evidence.jsonl", cache_dir=out / "cache", now=NOW)
+    dry = ra.replace_artifacts(cfg, out / "us_plan.csv", write=False, **kw)
+    assert dry.counts == {"would-swap": 1}
+    wet = ra.replace_artifacts(cfg, out / "us_plan.csv", write=True, **kw)
+    assert wet.counts == {"swapped": 1}
+    again = ra.replace_artifacts(cfg, out / "us_plan.csv", write=True, **kw)
+    assert again.counts == {"already-fixed": 1}
+    row = json.loads(cfg.manifest_file("us").read_text().splitlines()[0])
+    assert row["sha256"] == sha(old) and row["artifact_captured_at"] == "2005-08-01T00:00:00Z"
+    assert row["date"] == "2005-07-01"

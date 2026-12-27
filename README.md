@@ -413,6 +413,21 @@ rows differ in bank or doc type, is reported as `undecided` and left out of the 
 `alt_urls` do not count. With nothing left to retire the plan has no rows, and
 `replace-artifact` refuses it ("no rows"): that is the expected end state.
 
+Outcomes per row (JSON on stdout, `data/reports/replace_artifact.csv`): `replaced` /
+`would-replace`, `retired` / `would-retire`, `already-fixed` / `already-retired` (a rerun
+changes nothing), `unresolved` (every candidate failed, nothing written), `duplicate-of:…`,
+`error` (unknown doc_id or action, refused owner, ...); for the TASK-175 actions below,
+`swapped` / `would-swap`, `rendered` / `would-render`, `changed-since-plan`,
+`row-changed-since-plan`, `fetch-failed` and `orphan-move-failed` (the row is swapped but
+its stale page could not be moved). A rerun says `already-fixed` only
+if the winning candidate still serves the same bytes: a live URL whose file changed since
+(a revision, a regenerated PDF) is replaced again, with one more history entry. Exit 0 when
+the plan ran, 3 when a row ended `error`, `changed-since-plan`, `row-changed-since-plan`,
+`fetch-failed` or `orphan-move-failed`, 1 when the plan itself is unusable. The dry run fetches the candidates but
+writes only the report, line by line (a killed run leaves a partial report). The plan is
+read as UTF-8 (a BOM is accepted); doc_ids are stripped and lowercased.
+
+
 ### Maintenance: abstract pages to papers (TASK-175)
 
 About 3,500 rows (most D1 working papers found through RePEc: Fed FEDS/IFDP, Bank of
@@ -450,8 +465,16 @@ names per series, non-paper words, host families, ...):
 - **render-page** / **render-sections**: no PDF at all (BoJ pages, ECB pages, old RBA papers
   whose PDF is dead: their section pages, joined in order);
 - **unresolved** (evidence only, with a reason): no matching PDF, no text layer (scans),
-  title mismatch, Wayback unavailable (exit 3: rerun later), robots, a stopped host, the
-  stored file no longer hashing to the row, ...
+  title mismatch, robots, the stored file no longer hashing to the row, ...; and the
+  transient ones that make the run exit 3 (rerun later): Wayback unavailable (an index
+  that does not answer, or an older capture that cannot be read: a newer version or the
+  live file is never taken in its place), a stopped host, a fetch failure, a challenge,
+  an error on one row (`planner-error:…`; the other rows are planned).
+
+Redirects are followed hop by hop through the same checks; `--wayback-timeout` (300 s)
+bounds one web.archive.org answer (a year of Bank of Canada uploads takes ~100 s). A run
+on `--doc-ids` writes `<bank>_subset_plan.csv` / `_evidence.jsonl`, never the bank's own
+files. A progress line goes to stderr every 50 rows.
 
 The dates of a row never change; a date seen on the way (OAI record) is in the evidence.
 `replace-artifact` writes the PDF as a new file `<dir>/<doc_id>.pdf` (the abstract page is
@@ -464,16 +487,6 @@ ones (`changed-since-plan`) and a row changed since the plan (`row-changed-since
 both exit 3. Remove the cache after a clean write. `convert-html` and `retry-html` skip D1
 rows by default (`--skip-doctypes`): rendering an abstract page would hide that the paper
 is missing.
-
-Outcomes per row (JSON on stdout, `data/reports/replace_artifact.csv`): `replaced` /
-`would-replace`, `retired` / `would-retire`, `already-fixed` / `already-retired` (a rerun
-changes nothing), `unresolved` (every candidate failed, nothing written), `duplicate-of:…`,
-`error` (unknown doc_id or action, refused owner, ...). A rerun says `already-fixed` only
-if the winning candidate still serves the same bytes: a live URL whose file changed since
-(a revision, a regenerated PDF) is replaced again, with one more history entry. Exit 0 when
-the plan ran, 1 when the plan itself is unusable. The dry run fetches the candidates but
-writes only the report, line by line (a killed run leaves a partial report). The plan is
-read as UTF-8 (a BOM is accepted); doc_ids are stripped and lowercased.
 
 ### Maintenance: migrate-document-url (one-shot, 2026-11-19)
 

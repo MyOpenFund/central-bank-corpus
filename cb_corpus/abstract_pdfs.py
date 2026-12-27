@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import csv
 import datetime as _dt
+import sys
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -47,7 +48,15 @@ from .storage import is_stampable_owner, iter_manifest_rows
 
 LIVE_FALLBACKS = ("index-answered", "never")
 CA_OLD_FORMS = ("required", "skip")
-DEGRADED_REASONS = ("wayback-unavailable", "host-stopped")
+#: Unresolved reasons worth a rerun later: the run exits 3 when one is left
+#: (transient failures, not findings about the data).
+DEGRADED_PREFIXES = ("wayback-unavailable", "host-stopped", "fetch-failed", "oai-failed",
+                     "challenge", "planner-error")
+DEAD_PREFIX = "dead:"
+
+
+def _now_iso() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 PLAN_COLUMNS = ("doc_id", "action", "candidates", "note")
 
 
@@ -65,6 +74,7 @@ class PlanOpts:
     cache_dir: Optional[Path] = None
     ca_old_forms: str = "required"
     out_dir: Optional[Path] = None
+    progress_every: int = 50
 
     def __post_init__(self):
         if self.min_delay < 0:
@@ -223,11 +233,18 @@ class _Planner:
         winner = None
         rejected_title = False
         read_but_failed = False
+        unread_older = False
         try:
             for i, (ts, _digest, form) in enumerate(unique):
                 url = raw_url(form, ts)
                 body = self._get(url, tried)
                 if body is None:
+                    if not tried[-1]["reason"].startswith(DEAD_PREFIX):
+                        # An older version exists but could not be read: never
+                        # fall back to a newer one or the live file silently.
+                        ev["wayback_error"] = f"capture unreadable: {tried[-1]['reason']}"
+                        return self._unresolved(entry, "wayback-unavailable")
+                    unread_older = True
                     continue
                 reason = self._check(body, form, row, number)
                 tried.append({"url": url, "reason": reason or "ok"})
@@ -248,20 +265,25 @@ class _Planner:
                     reason = self._check(body, url, row, number)
                     tried.append({"url": url, "reason": reason or "ok"})
                     if reason is None:
-                        winner = (url, url, body, self.now, False)
+                        winner = (url, url, body, self.fixed_now or _now_iso(), False)
                         break
                     read_but_failed = True
         except FetchRefused:
             return self._unresolved(entry, "host-stopped")
         if winner is None:
-            if not read_but_failed and res.render_fallback:
+            not_dead = [t["reason"] for t in tried if not t["reason"].startswith(DEAD_PREFIX)
+                        and t["reason"] != "ok"]
+            if not read_but_failed and not not_dead and res.render_fallback:
                 return self._render(entry, "render-sections", res.render_fallback)
             if not read_but_failed:
-                return self._unresolved(entry, "dead-no-capture" if res.dead or tried
-                                        else "no-candidate")
-            last = next((t["reason"] for t in reversed(tried)
-                         if not t["reason"].startswith(("dead", "fetch-failed"))), "no-match")
+                if not_dead:
+                    return self._unresolved(entry, not_dead[-1])
+                return self._unresolved(entry, "dead-no-capture" if tried else "no-candidate")
+            last = next((r for r in reversed(not_dead) if not r.startswith("fetch-failed")),
+                        not_dead[-1] if not_dead else "no-match")
             return self._unresolved(entry, last)
+        if unread_older:
+            ev["older_capture_dead"] = True
         url, original, body, captured_at, first = winner
         sha = _sha(body)
         owner = self.index.sha_owner(sha, entry.doc_id)
@@ -276,7 +298,7 @@ class _Planner:
             lag = (_dt.date.fromisoformat(captured_at[:10]) - ref).days
         entry.action, entry.sha256, entry.url = "paper", sha, url
         entry.candidates = [f"{url} sha256:{sha}"]
-        entry.review = bool(ev.get("review")) or rejected_title
+        entry.review = bool(ev.get("review")) or rejected_title or unread_older
         ev.update(action="paper", winning_url=url, original_url=original, sha256=sha,
                   size=len(body), captured_at=captured_at, chosen_is_first=first,
                   reference_date=ref.isoformat() if ref else None, capture_lag_days=lag,
@@ -310,16 +332,37 @@ def run_abstract_pdfs(cfg: Config, bank: str, *, fetcher: PoliteFetcher, rules: 
                       opts: PlanOpts, doc_ids: Optional[set[str]] = None,
                       now: Optional[str] = None) -> dict:
     """Plan one bank (see the module docstring). Returns the summary dict."""
-    now = now or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fixed = now                      # tests pin the clock; a run uses the fetch time
+    now = now or _now_iso()
     planner = _Planner(cfg, bank, fetcher, rules, opts, now)
+    planner.fixed_now = fixed
+    if not any(r.get("source_code") == bank for r in planner.rows):
+        raise ValueError(f"no manifest row of bank {bank!r}")
     scope = [r for r in planner.rows
              if r.get("source_code") == bank and r.get("mime_type") in opts.mimes
              and (doc_ids is None or r.get("doc_id") in doc_ids)]
-    entries = [planner.plan_row(r) for r in scope]
+    entries = []
+    for n, r in enumerate(scope, 1):
+        try:
+            entries.append(planner.plan_row(r))
+        except FetchRefused as exc:
+            entries.append(planner._unresolved(
+                PlanEntry(doc_id=r["doc_id"], action="unresolved",
+                          evidence={"doc_id": r["doc_id"], "bank": bank, "tried": []}),
+                exc.reason))
+        except Exception as exc:  # noqa: BLE001 - one row must not lose a long run
+            entries.append(planner._unresolved(
+                PlanEntry(doc_id=r["doc_id"], action="unresolved",
+                          evidence={"doc_id": r["doc_id"], "bank": bank, "tried": [],
+                                    "error": f"{type(exc).__name__}: {exc}"[:300]}),
+                f"planner-error:{type(exc).__name__}"))
+        if opts.progress_every and n % opts.progress_every == 0:
+            print(f"[abstract-pdfs] {bank}: {n}/{len(scope)} rows", file=sys.stderr, flush=True)
     entries = resolve_twins(entries, rules)
     out = Path(opts.out_dir) if opts.out_dir else cfg.reports_dir / "abstract_pdfs"
     out.mkdir(parents=True, exist_ok=True)
-    plan_path, ev_path = out / f"{bank}_plan.csv", out / f"{bank}_evidence.jsonl"
+    stem = bank if doc_ids is None else f"{bank}_subset"
+    plan_path, ev_path = out / f"{stem}_plan.csv", out / f"{stem}_evidence.jsonl"
     counts: dict[str, int] = {}
     reasons: dict[str, int] = {}
     with plan_path.open("w", newline="", encoding="utf-8") as fh, \
@@ -335,7 +378,8 @@ def run_abstract_pdfs(cfg: Config, bank: str, *, fetcher: PoliteFetcher, rules: 
                 w.writerow([e.doc_id, e.action, " ".join(e.candidates), _note(e)])
             e.evidence.setdefault("action", e.action)
             evf.write(json.dumps(e.evidence, sort_keys=True, default=str) + "\n")
-    degraded = any(reasons.get(r) for r in DEGRADED_REASONS) or bool(fetcher.stopped_hosts)
+    degraded = (any(r.startswith(DEGRADED_PREFIXES) for r in reasons)
+                or bool(fetcher.stopped_hosts))
     return {"bank": bank, "rows": len(scope), "counts": counts, "unresolved": reasons,
             "review": sum(1 for e in entries if e.review),
             "revision_possible": sum(1 for e in entries if e.evidence.get("revision_possible")),

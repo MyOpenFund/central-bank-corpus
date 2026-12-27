@@ -758,7 +758,7 @@ def _main(argv: list[str] | None) -> int:
               f"{len(summary.rows)} plan rows {summary.counts} -> {summary.csv_path}",
               file=sys.stderr)
         return _degraded(summary.counts, "error", "changed-since-plan", "row-changed-since-plan",
-                         "orphan-move-failed")
+                         "orphan-move-failed", "fetch-failed")
 
     if args.cmd == "abstract-pdfs":
         import json as _json
@@ -794,8 +794,12 @@ def _main(argv: list[str] | None) -> int:
                                stop_after_refusals=opts.stop_after_refusals,
                                challenge_headers=rules.g("challenge_headers", []),
                                host_timeouts={"web.archive.org": args.wayback_timeout})
-        summary = run_abstract_pdfs(cfg, args.bank, fetcher=polite, rules=rules, opts=opts,
-                                    doc_ids=doc_ids)
+        try:
+            summary = run_abstract_pdfs(cfg, args.bank, fetcher=polite, rules=rules, opts=opts,
+                                        doc_ids=doc_ids)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         print(_json.dumps(summary))
         print(f"abstract-pdfs {args.bank}: {summary['rows']} rows {summary['counts']} "
               f"unresolved {summary['unresolved']} -> {summary['plan']}", file=sys.stderr)

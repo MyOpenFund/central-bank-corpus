@@ -823,7 +823,7 @@ class _Run:
                 body, _ = self.polite.get_bytes(url)
             except Exception as exc:  # noqa: BLE001
                 res["tried"].append({"url": url, "reason": f"fetch failed: {exc}"[:300]})
-                res["outcome"] = "changed-since-plan"
+                res["outcome"] = "fetch-failed"
                 return
         problem = check_pdf_bytes(body, min_bytes=self.cfg.min_pdf_bytes,
                                   require_eof=self.cfg.pdf_require_eof)
@@ -870,7 +870,11 @@ class _Run:
         def one(url: str, out: Path) -> None:
             if self.polite is not None:
                 self.polite.before_render(url)
-            self.renderer(url, out)
+            try:
+                self.renderer(url, out)
+            finally:
+                if self.polite is not None and hasattr(self.polite, "after_render"):
+                    self.polite.after_render(url)
 
         if len(urls) == 1:
             render_pdf_checked(new_path, self.cfg, lambda tmp: one(urls[0], tmp),
