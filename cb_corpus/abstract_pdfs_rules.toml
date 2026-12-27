@@ -7,8 +7,9 @@
 #                     segment of source_url, without ".html"); named groups
 #                     yyyy, yy, seq (required), suffix.
 #   filename_patterns templates a paper PDF's file name must fully match
-#                     (case-insensitive): {yyyy} {yy} {seq} {seq:0N} {suffix};
-#                     an unknown year becomes "any digits".
+#                     (case-insensitive): {yyyy} {yy} {seq} {seq:0N} {suffix} {*};
+#                     {*} is any text; an unknown year is the row year +- yearless_year_slack.
+#   yearless_filename_patterns  extra templates used only for a year-less number.
 #   number_in         "filename" (default) or "first_page": where the number
 #                     must be found on a candidate PDF.
 #   first_page_patterns regex templates searched in the first page's text when
@@ -16,10 +17,23 @@
 
 [global]
 two_digit_year_pivot = 60          # yy >= pivot -> 19yy, else 20yy
-non_paper_regex = [
-  "(^|[_\\-.])ta([_\\-.]|$)", "appendix", "slides?", "(^|[_\\-.])data([_\\-.]|$)",
-  "supplement", "errat", "presentation",
-]
+# A file name (stem split on _ - . and spaces) is not the paper when one of
+# its tokens is in non_paper_tokens, its LAST token is in non_paper_last_tokens
+# (slugs such as "big-data-on-rates" keep "data" inside), or it contains one of
+# non_paper_substrings ("TechnicalAppendix", "noappendix").
+non_paper_tokens = ["ta", "appendix", "appendices", "annex", "annexe", "slides", "slide",
+  "supplement", "supplementary", "erratum", "errata", "presentation", "abstract", "summary"]
+non_paper_last_tokens = ["data"]
+non_paper_substrings = ["appendix"]
+# A year-less number (FRASER "216", old RBA "rdp27") is matched against the
+# row's own year +- this many years, never "any year".
+yearless_year_slack = 1
+# Titles: tokens shorter than this are ignored ("s" of "Canada's", "u" of "U.S.").
+title_min_token_len = 2
+# Overlap mode: the title's tokens must be found inside one window of the text
+# of max(title_window_factor * n, n + title_window_extra) tokens (n = title tokens).
+title_window_factor = 2
+title_window_extra = 6
 stop_words = [
   "a", "an", "and", "are", "as", "at", "by", "de", "des", "du", "et", "for", "from",
   "in", "is", "la", "le", "les", "of", "on", "or", "the", "to", "un", "une", "with",
@@ -34,6 +48,8 @@ duplicate_scope = "bank"
 listing_paths = ["/fr/publications-et-statistiques/publications", "/en/publications-and-statistics/publications"]
 # Link text that leads from an old RBA abstract page to the paper's own page.
 sections_link_text = ["View the Paper"]
+# Bank of Canada: old file URLs are looked up in one Wayback prefix index per run.
+ca_old_forms_prefix = "www.bankofcanada.ca/wp-content/uploads/"
 
 # Host family of a document_url (after host_rewrites): host suffix -> family.
 [hosts]
@@ -49,10 +65,16 @@ sections_link_text = ["View the Paper"]
 "bde.es" = "bde"
 
 [series.fedgfe]
+# url_forms: every known URL of the paper's PDF, queried in the Wayback index
+# (the Fed moved its files; the oldest capture over all forms wins).
+url_forms = ["https://www.federalreserve.gov/pubs/feds/{yyyy}/{yyyy}{seq:02}/{yyyy}{seq:02}pap.pdf",
+  "https://www.federalreserve.gov/econres/feds/files/{yyyy}{seq:03}pap.pdf"]
 number_regex = ["^(?P<yyyy>\\d{4})-(?P<seq>\\d+)$", "^(?P<yy>\\d{2})-(?P<seq>\\d+)$", "^(?P<seq>\\d+)$"]
 filename_patterns = ["{yyyy}{seq:02}pap.pdf", "{yyyy}{seq:03}pap.pdf", "feds_{yyyy}-{seq:03}.pdf"]
 
 [series.fedgif]
+url_forms = ["https://www.federalreserve.gov/pubs/ifdp/{yyyy}/{seq}/ifdp{seq}.pdf",
+  "https://www.federalreserve.gov/econres/ifdp/files/ifdp{seq}.pdf"]
 number_regex = ["^(?P<seq>\\d+)$"]
 filename_patterns = ["ifdp{seq}.pdf"]
 
@@ -66,11 +88,13 @@ filename_patterns = ["working_paper_{yyyy}_{seq:02}.n.pdf", "working_paper_{yyyy
 
 [series.rbardp]
 number_regex = ["^rdp(?P<yy>\\d{2})(?P<seq>\\d{2})(?P<suffix>[a-z]*)$", "^rdp(?P<seq>\\d{1,2})(?P<suffix>[a-z]*)$"]
-filename_patterns = ["rdp{yy}{seq:02}{suffix}.pdf", "rdp{yy}{seq:02}.pdf"]
+filename_patterns = ["rdp{yy}{seq:02}{suffix}.pdf"]
+yearless_filename_patterns = ["rdp{seq}{suffix}.pdf"]
 
 [series.banfra]
 number_regex = ["^(?P<seq>\\d+)$"]
-filename_patterns = ["wp{seq}.pdf", "dt{seq}.pdf", "dt_{seq}.pdf"]
+filename_patterns = ["wp{seq}.pdf", "dt{seq}.pdf", "dt_{seq}.pdf", "working_paper_{seq}.pdf",
+  "working-paper-{seq}-{*}.pdf"]
 
 [series.boeewp]
 number_regex = ["^(?P<seq>\\d+)$"]

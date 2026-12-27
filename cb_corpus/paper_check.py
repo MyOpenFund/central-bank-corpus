@@ -12,11 +12,14 @@ first failure is the reason returned):
 
 Title rule. Both sides are normalised the same way (NFKC, which folds the
 fi/fl/ff ligatures PDFs are full of; accents dropped; `\\"` unescaped;
-lowercase; alphanumeric tokens; stop-words dropped). A title of at least
-`title_min_tokens` distinct tokens passes when the share of its tokens found
-in the text is >= `title_min_overlap`; a shorter title ("Output gaps") must
-appear as a contiguous phrase, since a bag of two common words proves
-nothing. A title with no token left is `title-unusable`, never a free pass.
+lowercase; alphanumeric tokens; stop-words and tokens shorter than
+`title_min_token_len` dropped, so the "s" of "Canada's" or the "u" of "U.S."
+proves nothing). A title of at least `title_min_tokens` distinct tokens
+passes when one WINDOW of the text (max(title_window_factor * n, n +
+title_window_extra) tokens) holds a share >= `title_min_overlap` of them: the
+words must be together, not scattered over two pages. A shorter title
+("Output gaps") must appear as a contiguous phrase on the FIRST page. A
+title with no token left is `title-unusable`, never a free pass.
 
 A PDF without a text layer, or one pypdf cannot read, is `no-text`: the
 number alone never accepts a candidate.
@@ -35,6 +38,7 @@ from .config import Config
 from .pdfcheck import check_pdf_bytes
 
 _TOKEN = re.compile(r"[a-z0-9]+")
+_THOUSANDS = re.compile(r"(\d),(\d{3})\b")
 
 
 @dataclass
@@ -63,13 +67,15 @@ def normalise_tokens(text: str, rules: Rules, *, keep_stop_words: bool = False) 
     if keep_stop_words:
         return tokens
     stop = set(rules.g("stop_words", []))
-    return [t for t in tokens if t not in stop]
+    min_len = int(rules.g("title_min_token_len", 2))
+    return [t for t in tokens if t not in stop and len(t) >= min_len]
 
 
-def pdf_text(body: bytes, pages: int) -> Optional[str]:
-    """Text of the first `pages` pages, or None when there is no text layer
-    or pypdf cannot read the file (encrypted with a user password, broken).
-    An owner-password-only PDF is opened with the empty password."""
+def pdf_pages(body: bytes, pages: int) -> Optional[list[str]]:
+    """Text of each of the first `pages` pages, or None when there is no text
+    layer or pypdf cannot read the file (encrypted with a user password,
+    broken). An owner-password-only PDF is opened with the empty password
+    (AES needs the `cryptography` package)."""
     try:
         from pypdf import PdfReader
         reader = PdfReader(io.BytesIO(body))
@@ -78,12 +84,18 @@ def pdf_text(body: bytes, pages: int) -> Optional[str]:
         parts = [(page.extract_text() or "") for page in reader.pages[:max(pages, 1)]]
     except Exception:  # noqa: BLE001 - any unreadable PDF is "no text"
         return None
-    text = "\n".join(parts)
-    return text if text.strip() else None
+    return parts if any(p.strip() for p in parts) else None
+
+
+def pdf_text(body: bytes, pages: int) -> Optional[str]:
+    parts = pdf_pages(body, pages)
+    return None if parts is None else "\n".join(parts)
 
 
 def title_in_text(title: str, text: str, rules: Rules, *, min_tokens: int,
                   min_overlap: float) -> TitleScore:
+    """Phrase mode (short titles) on `text` as given; overlap mode = the best
+    share of the title's distinct tokens inside one window of the text."""
     want = normalise_tokens(title, rules)
     distinct = list(dict.fromkeys(want))
     if not distinct:
@@ -93,8 +105,16 @@ def title_in_text(title: str, text: str, rules: Rules, *, min_tokens: int,
         hay = " " + " ".join(have) + " "
         found = (" " + " ".join(want) + " ") in hay
         return TitleScore(found, 1.0 if found else 0.0, "phrase")
-    present = set(have)
-    score = sum(t in present for t in distinct) / len(distinct)
+    n = len(distinct)
+    width = max(int(rules.g("title_window_factor", 2)) * n,
+                n + int(rules.g("title_window_extra", 6)))
+    wanted = set(distinct)
+    best = 0
+    for start in range(0, max(len(have) - width, 0) + 1):
+        best = max(best, len(wanted.intersection(have[start:start + width])))
+        if best == n:
+            break
+    score = best / n
     return TitleScore(score >= min_overlap, round(score, 3), "overlap")
 
 
@@ -114,13 +134,15 @@ def check_paper(body: bytes, *, title: str, number: Optional[PaperNumber], url: 
     mode = number_in(number, rules)
     if mode == "filename" and not filename_carries(number, url, rules):
         return "number-mismatch"
-    text = pdf_text(body, opts.title_pages)
-    if text is None:
+    pages = pdf_pages(body, opts.title_pages)
+    if pages is None:
         return "no-text"
     if mode == "first_page":
-        first = pdf_text(body, 1) or ""
-        if not any(rx.search(_fold(first)) for rx in first_page_regexes(number, rules)):
+        first = _THOUSANDS.sub(r"\1\2", _fold(pages[0]))
+        if not any(rx.search(first) for rx in first_page_regexes(number, rules)):
             return "number-mismatch"
+    short = len(set(normalise_tokens(title, rules))) < opts.title_min_tokens
+    text = pages[0] if short else "\n".join(pages)
     score = title_in_text(title, text, rules, min_tokens=opts.title_min_tokens,
                           min_overlap=opts.title_min_overlap)
     if score.mode == "unusable":

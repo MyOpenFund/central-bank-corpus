@@ -64,6 +64,27 @@ def test_long_title_overlap_threshold():
     assert _check(body, title=title).startswith("title-mismatch:")
 
 
+def test_scattered_words_are_not_the_title():
+    title = "Monetary Policy and Inflation Expectations"
+    filler = " ".join(f"word{i}" for i in range(40))
+    text = f"monetary shocks {filler} wage expectations {filler} inflation responds {filler} policy"
+    assert not _score(title, text).ok
+    assert _score(title, f"{filler} Monetary policy and inflation expectations {filler}").ok
+
+
+def test_one_letter_tokens_do_not_count():
+    assert normalise_tokens("Canada's U.S. money demand", RULES) == ["canada", "money", "demand"]
+    s = _score("Canada's Money Demand: A Survey of the Evidence", "Canada money survey")
+    assert not s.ok
+
+
+def test_short_title_must_be_on_first_page():
+    body = make_pdf([["95-37", "Something else entirely"], ["we estimate output gaps"]])
+    assert _check(body, title="Output gaps").startswith("title-mismatch")
+    body = make_pdf([["95-37", "Output gaps"], ["text"]])
+    assert _check(body, title="Output gaps") is None
+
+
 def test_stopword_only_title_unusable():
     assert _score("Of the and", "of the and").mode == "unusable"
     assert _check(make_pdf([["95-37", "of the and"]]), title="Of the and") == "title-unusable"
@@ -110,6 +131,9 @@ def test_first_page_number_mode():
     url = "https://www.bankofengland.co.uk/-/media/boe/files/working-paper/2018/unconventional.pdf"
     good = make_pdf([["Staff Working Paper No. 705", title]])
     assert _check(good, title=title, number=boe, url=url) is None
+    big = PaperNumber("boeewp", "1020", None, 1020, "")
+    comma = make_pdf([["Staff Working Paper No. 1,020", title]])
+    assert _check(comma, title=title, number=big, url=url) is None
     other = make_pdf([["Staff Working Paper No. 706", title]])
     assert _check(other, title=title, number=boe, url=url) == "number-mismatch"
 
