@@ -32,7 +32,7 @@ PROVENANCES: tuple[str, ...] = ("bank_site", "bis_index", "repec_discovery",
 #: DocRecord attribute keeps its name `bank_code`).
 SOURCE_KEY = "source_code"
 #: Manifest keys holding a path relative to the data root.
-PATH_KEYS = ("local_path", "html_path")
+PATH_KEYS = ("local_path", "html_path", "abstract_path")
 
 #: What an operator runs on a data root whose manifests are in an old form.
 MIGRATE_HINT = ("run `python -m cb_corpus migrate-contract --write` once on this "

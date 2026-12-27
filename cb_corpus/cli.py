@@ -235,6 +235,16 @@ def _main(argv: list[str] | None) -> int:
     ra.add_argument("--wayback-max-captures", type=int, default=None,
                     help="captures tried for the `wayback` keyword, newest distinct "
                          "payloads first (default 10)")
+    ra.add_argument("--evidence", default="",
+                    help="TASK-175: the abstract-pdfs evidence JSONL (required when the "
+                         "plan has `paper` rows)")
+    ra.add_argument("--cache-dir", default="",
+                    help="TASK-175: the abstract-pdfs byte cache (PDFs by sha256)")
+    ra.add_argument("--min-delay", type=float, default=2.0,
+                    help="TASK-175 actions: seconds between two requests to one host "
+                         "(default 2.0)")
+    ra.add_argument("--stop-after-refusals", type=int, default=5,
+                    help="TASK-175 actions: refusals in a row that stop a host (default 5)")
 
     ap = sub.add_parser("abstract-pdfs",
                         help="TASK-175, read-only: for one bank's abstract-page rows "
@@ -699,12 +709,25 @@ def _main(argv: list[str] | None) -> int:
     if args.cmd == "replace-artifact":
         import json as _json
         from . import replace_artifact as _ra
+        from .abstract_rules import load_rules
+        from .http import Fetcher as _Fetcher
+        from .polite import PoliteFetcher
+        cfg = Config()
+        try:
+            polite = PoliteFetcher(_Fetcher(cfg), min_delay=args.min_delay,
+                                   stop_after_refusals=args.stop_after_refusals,
+                                   challenge_headers=load_rules().g("challenge_headers", []))
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         try:
             summary = _ra.replace_artifacts(
-                Config(), args.plan, write=args.write, csv_path=args.csv or None,
+                cfg, args.plan, write=args.write, csv_path=args.csv or None,
                 wayback_max_captures=(_ra.DEFAULT_WAYBACK_MAX_CAPTURES
                                       if args.wayback_max_captures is None
-                                      else args.wayback_max_captures))
+                                      else args.wayback_max_captures),
+                evidence_path=args.evidence or None, cache_dir=args.cache_dir or None,
+                polite=polite)
         except _ra.PlanError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -712,7 +735,7 @@ def _main(argv: list[str] | None) -> int:
         print(f"replace-artifact{' (dry-run)' if summary.dry_run else ''}: "
               f"{len(summary.rows)} plan rows {summary.counts} -> {summary.csv_path}",
               file=sys.stderr)
-        return _degraded(summary.counts, "error")
+        return _degraded(summary.counts, "error", "changed-since-plan", "row-changed-since-plan")
 
     if args.cmd == "abstract-pdfs":
         import json as _json
