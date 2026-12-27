@@ -226,6 +226,19 @@ def test_five_failures_in_a_row_stop_the_host(out):
     assert "403" in c.stopped["www.a.org"]
 
 
+def test_a_redirector_to_a_stopped_host_is_left_alone_too(out):
+    b = "https://b.org/x"
+    web, c = client({A: moved(b), b: Reply(202, mime="text/html")}, max_consecutive_failures=3)
+    for _ in range(3):
+        with pytest.raises(FetchFailed, match="202"):
+            c.get(A, out)
+    for _ in range(20):
+        with pytest.raises(HostStopped):
+            c.get(A, out)
+    assert web.urls().count(b) == 3 and web.urls().count(A) == 6
+    assert "b.org" in c.stopped["www.a.org"]
+
+
 @pytest.mark.parametrize("between", [Reply(404), Reply(410)])
 def test_a_dead_link_resets_the_count(out, between):
     web, c = client({A: [Reply(403)] * 4 + [between] + [Reply(403)] * 4 + [OK]})

@@ -125,7 +125,14 @@ class PoliteClient:
         """Fetch `url` into the file `into`, each redirect under its host's rules."""
         here = url
         for _ in range(self.politeness.max_redirects + 1):
-            host = self._open_host(here)
+            try:
+                host = self._open_host(here)
+            except HostStopped as exc:
+                if host_name(here) != host_name(url):
+                    # A redirector (doi.org) whose links lead to a host left alone
+                    # must not be asked for every one of them.
+                    self._count(url, f"its links lead to {exc}")
+                raise
             if not host.robots.can_fetch(here, TOOL):
                 raise RobotsForbids(f"robots.txt of {host_name(here)} asks not to read it")
             status, headers, body = self._request(here, into)
@@ -136,7 +143,8 @@ class PoliteClient:
                 host.failures = 0
                 raise Gone(f"HTTP {status}")
             if status != 200:
-                self._failed(here, f"HTTP {status}")
+                self._failed(here, "HTTP 202 (often a robot check)" if status == 202
+                             else f"HTTP {status}")
             mime = (headers.get("content-type") or "").split(";", 1)[0].strip().lower()
             return Answer(into, body[0], body[1], mime, here, url)
         self._failed(here, f"more than {self.politeness.max_redirects} redirects")

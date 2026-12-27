@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "myopenfund-central-bank-corpus"
 dynamic = ["version"]
 description = "List and download 40,000 official documents of 61 central banks: decisions, minutes, speeches, working papers, reports."
-readme = "README.md"
+readme = "docs/PACKAGE.md"
 requires-python = ">=3.11"
 # Code MIT; the list of documents (links and metadata) CC BY 4.0.
 license = "MIT AND CC-BY-4.0"
