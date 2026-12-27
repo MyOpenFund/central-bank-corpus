@@ -194,3 +194,14 @@ def test_challenge_is_unresolved_reason_challenge():
     row = _row("https://www.oar-rao.bank-banque-canada.ca/record/1352", "bocawp", "06-2", 2006)
     res, _ = _resolve(row)
     assert res.kind == "unresolved" and res.reason == "challenge"
+
+
+
+def test_paper_page_transient_failure_is_unresolved_not_render():
+    from cb_corpus.abstract_resolvers import resolve as _r
+    polite, session = polite_over_fixtures()
+    session.add("https://www.rba.gov.au/publications/rdp/1979/7903/", 503, b"")
+    row = _row("https://www.rba.gov.au/publications/rdp/1979/7903.html", "rbardp", "rdp7903", 1979)
+    ctx = ResolveCtx(rules=RULES, fetcher=polite, ca_old_forms="skip")
+    res = _r(row, paper_number(row, RULES), ctx)
+    assert res.kind == "unresolved" and res.reason == "fetch-failed:503"

@@ -156,7 +156,8 @@ class PoliteFetcher:
             self._wait(host)
             slow = self.host_timeouts.get(host)
             try:
-                r = self.fetcher.session.get(url, timeout=slow or self.cfg.timeout,
+                r = self.fetcher.session.get(url, timeout=(self.cfg.timeout, slow) if slow
+                                             else self.cfg.timeout,
                                              allow_redirects=allow_redirects, stream=True)
                 deadline = time.monotonic() + (slow or self.cfg.download_timeout)
                 chunks: list[bytes] = []

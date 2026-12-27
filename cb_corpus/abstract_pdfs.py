@@ -274,14 +274,19 @@ class _Planner:
             not_dead = [t["reason"] for t in tried if not t["reason"].startswith(DEAD_PREFIX)
                         and t["reason"] != "ok"]
             if not read_but_failed and not not_dead and res.render_fallback:
+                if unread_older:
+                    entry.review = True
+                    ev.update(older_capture_dead=True, review=True)
                 return self._render(entry, "render-sections", res.render_fallback)
             if not read_but_failed:
                 if not_dead:
                     return self._unresolved(entry, not_dead[-1])
                 return self._unresolved(entry, "dead-no-capture" if tried else "no-candidate")
-            last = next((r for r in reversed(not_dead) if not r.startswith("fetch-failed")),
-                        not_dead[-1] if not_dead else "no-match")
-            return self._unresolved(entry, last)
+            transient = [r for r in not_dead if r.startswith(("fetch-failed", "challenge"))]
+            if transient:
+                # A candidate could not be read: it may be the right file.
+                return self._unresolved(entry, transient[-1])
+            return self._unresolved(entry, not_dead[-1] if not_dead else "no-match")
         if unread_older:
             ev["older_capture_dead"] = True
         url, original, body, captured_at, first = winner

@@ -142,6 +142,14 @@ def _fetch_own(url: str, ctx: ResolveCtx) -> tuple[Optional[Page], bool, Optiona
     return page, False, None
 
 
+class _PaperPageFailed(Exception):
+    """The paper's own page could not be read for a non-dead reason."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _paper_page(page: Page, ctx: ResolveCtx) -> tuple[list[str], list[str]]:
     """Old RBA abstract pages: follow "View the Paper" to the paper's own
     page; return its PDF links and its table of contents (the paper page,
@@ -161,8 +169,12 @@ def _paper_page(page: Page, ctx: ResolveCtx) -> tuple[list[str], list[str]]:
         return [], []
     try:
         paper = ctx.fetcher.fetch(target)
-    except (FetchFailed, FetchRefused):
-        return [], []
+    except FetchRefused as exc:
+        raise _PaperPageFailed(exc.reason)
+    except FetchFailed as exc:
+        if exc.status in _DEAD_STATUSES:
+            return [], []
+        raise _PaperPageFailed(f"fetch-failed:{exc.status}")
     base = urlsplit(paper.final_url).path
     sections = [target]
     psoup = BeautifulSoup(decode_text(paper.body), "lxml")
@@ -191,7 +203,10 @@ def _generic(row: dict, number, ctx: ResolveCtx, url: str) -> Resolution:
     elif page_ok:
         links = _pdf_links(page)
         if not links:
-            links, fallback = _paper_page(page, ctx)
+            try:
+                links, fallback = _paper_page(page, ctx)
+            except _PaperPageFailed as exc:
+                return Resolution("unresolved", reason=exc.reason)
     return _decide(row, number, ctx, own_url=_clean(url), pdf_links=links, dead=dead,
                    page_ok=page_ok, render_fallback=fallback)
 
@@ -254,7 +269,8 @@ def _oar(row: dict, number, ctx: ResolveCtx, url: str) -> Resolution:
         index = _ca_index(ctx, number)
         if index is None:
             return Resolution("unresolved", reason="wayback-unavailable", found_date=found,
-                              found_date_source=source)
+                              found_date_source=source,
+                              notes=[f"ca index {y}: {e}" for y, e in ctx.ca_index_errors.items()])
         extra = [orig for orig, _ts, _d in index if filename_carries(number, orig, rules)]
     return _decide(row, number, ctx, own_url=url, pdf_links=_dedupe(files), dead=False,
                    page_ok=False, extra_forms=extra, found_date=found, found_date_source=source)

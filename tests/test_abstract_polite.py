@@ -214,7 +214,7 @@ def test_host_timeout_override():
                       host_timeouts={"web.archive.org": 300})
     p.fetch("https://web.archive.org/cdx")
     p.fetch(A + "x")
-    assert ("https://web.archive.org/cdx", 300.0) in seen
+    assert ("https://web.archive.org/cdx", (30.0, 300.0)) in seen
     assert (A + "x", 30.0) in seen
 
 
