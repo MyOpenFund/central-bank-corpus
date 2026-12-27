@@ -119,15 +119,28 @@ def test_a_link_sent_to_a_page_names_the_page(tmp_path):
     assert r.status == "failed" and PAGE in r.reason
 
 
-@pytest.mark.parametrize("to, status", [
-    ("https://www.ecb.europa.eu/", "failed"), ("https://www.ecb.europa.eu/press/", "failed"),
-    ("https://www.ecb.europa.eu/press/html/index.en.html", "failed"),
-    ("https://www.ecb.europa.eu/404.html", "failed"),
-    ("https://www.ecb.europa.eu/press/2024/a-new-name.en.html", "saved")])
-def test_a_page_that_moved(tmp_path, to, status):
-    d = doc(url=PAGE, format="html", stored_as_page=True)
-    _, [r] = run([d], tmp_path, {PAGE: moved(to), to: Reply(body=HTML, mime="text/html")})
-    assert r.status == status and to in r.reason
+ECB = "https://www.ecb.europa.eu"
+
+
+@pytest.mark.parametrize("asked, to, status", [
+    ("/press/a.en.html", "/", "failed"),
+    ("/press/a.en.html", "/press/", "failed"),
+    ("/press/a.en.html", "/press/html/index.en.html", "failed"),
+    ("/press/a.en.html", "/404.html", "failed"),
+    ("/press/a.en.html", "/press/2024/a-new-name.en.html", "saved"),
+    ("/press/a.en.html", "/press/a/", "saved"),
+    # The document's own link looks like a section.
+    ("/publications/mpr/mpr-2013-01/", "/publications/2013/01/mpr-2013-01/", "saved"),
+    ("/pubs/ifdp/1997/587/default.htm", "/econres/ifdp/1997/587/default.htm", "saved"),
+    ("/pubs/ifdp/1997/587/default.htm", "/pubs/ifdp/default.htm", "failed"),
+    ("/publications/mpr/mpr-2013-01/", "/publications/", "failed"),
+    ("/publications/mpr/mpr-2013-01/", "/", "failed"),
+    ("/publications/mpr/mpr-2013-01/", "/error.html", "failed")])
+def test_a_page_that_moved(tmp_path, asked, to, status):
+    d = doc(url=ECB + asked, format="html", stored_as_page=True)
+    _, [r] = run([d], tmp_path, {ECB + asked: moved(ECB + to),
+                                 ECB + to: Reply(body=HTML, mime="text/html")})
+    assert r.status == status and ECB + to in r.reason
     if status == "saved":
         assert index(tmp_path)[0]["redirected"] is True
 

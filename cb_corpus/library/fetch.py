@@ -28,9 +28,9 @@ from .polite import (Answer, FetchFailed, Gone, HostStopped, Politeness, PoliteC
 INDEX = "index.jsonl"
 MIN_PDF_BYTES = 1024
 _TITLE_CHARS = 60
-#: Where sites send the links of pages they removed: never a document.
-_NOT_A_DOCUMENT = frozenset({"", "index", "default", "home", "error", "404", "notfound",
-                             "not-found", "pagenotfound", "page-not-found"})
+_SECTION_NAMES = frozenset({"", "index", "default", "home"})
+_ERROR_NAMES = frozenset({"error", "404", "notfound", "not-found", "pagenotfound",
+                          "page-not-found"})
 _PACKAGE = Path(__file__).resolve().parents[1]
 
 
@@ -139,10 +139,27 @@ class _Folder:
         return path
 
 
-def _front_page(url: str) -> bool:
-    """A home, section or error page, by the last part of its path."""
-    name = urlsplit(url).path.rsplit("/", 1)[-1].lower()
-    return name.split(".", 1)[0] in _NOT_A_DOCUMENT
+def _folder_and_name(url: str) -> tuple[str, str]:
+    """("/a/b/", "c") for /a/b/c.en.html; no name for /a/b/ or /a/b/index.html."""
+    folder, _, name = urlsplit(url).path.lower().rpartition("/")
+    name = name.split(".", 1)[0]
+    return folder + "/", "" if name in _SECTION_NAMES else name
+
+
+def _lost(asked: str, url: str) -> bool:
+    """A moved link that ends on a home, section or error page: sites do that
+    with pages they removed. Many documents have a section's link themselves
+    (/mpr-2013-01/, /587/default.htm): those may move to another such link, only
+    not to a folder above."""
+    folder, name = _folder_and_name(url)
+    if name:
+        return name in _ERROR_NAMES
+    asked_folder, asked_name = _folder_and_name(asked)
+    if folder == "/":
+        return True
+    if asked_name:
+        return folder.rstrip("/").rpartition("/")[2] != asked_name
+    return asked_folder != folder and asked_folder.startswith(folder)
 
 
 # -- one document -----------------------------------------------------------
@@ -160,8 +177,8 @@ def _check(doc: Document, answer: Answer) -> tuple[str, str]:
             or head.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html")))
     if html:
         if doc.stored_as_page and not is_pdf_link(answer.asked):
-            if answer.moved and _front_page(answer.url):
-                return "", f"the page is gone, the site sends to {answer.url}"
+            if answer.moved and _lost(answer.asked, answer.url):
+                return "", f"no longer there, the site sends to {answer.url}"
             return ("html", "") if head.strip() else ("", "empty page")
         return "", f"a web page, not the document: {answer.url}"
     if doc.format not in ("pdf", "html") and answer.size:
