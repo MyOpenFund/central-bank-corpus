@@ -123,8 +123,9 @@ case "$AUTOCOMMIT_TIMEOUT" in
 esac
 
 # ---- discover: parallel per-bank fan-out ------------------------------------
-# One bank = one process = one host: the 0.5s per-host politeness throttle is
-# untouched, and manifest/raw writes normally target one bank per process.
+# One bank = one process = one host: the per-host politeness throttle (0.5s; 5s
+# for the ECB and Banca d'Italia, Config.host_min_delay_seconds) is untouched,
+# and manifest/raw writes normally target one bank per process.
 # They are NOT fully disjoint though: any Storage init's torn-manifest loader
 # may repair another bank's torn tail (a leftover from a killed prior run), so
 # it can touch any bank file, not just the one this process is discovering.
