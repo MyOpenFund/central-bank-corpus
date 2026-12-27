@@ -3,9 +3,9 @@
 The public surface is the command `central-bank-corpus` and `cb_corpus.library`.
 The harvester (`python -m cb_corpus`) is internal: its changes are not listed here.
 
-## Unreleased
+## 0.1.0
 
-First release, 0.1.0.
+First release.
 
 - `central-bank-corpus list`: the documents that exist, by bank, type and period, offline.
 - `central-bank-corpus download`: those documents from the sites that publish them, into a
