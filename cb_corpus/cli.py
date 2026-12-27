@@ -245,10 +245,11 @@ def _main(argv: list[str] | None) -> int:
     ra.add_argument("--cache-dir", default="",
                     help="TASK-175: the abstract-pdfs byte cache (PDFs by sha256)")
     ra.add_argument("--allow-newer", action="append", default=[], metavar="REASON",
-                    choices=("re-upload", "live-file", "captured-late", "evidence-missing"),
+                    choices=("re-upload", "live-file", "later-capture", "captured-late",
+                             "evidence-missing"),
                     help="write the `paper` lines that may be newer than their row's date for "
-                         "this reason (repeatable): re-upload, live-file, captured-late, "
-                         "evidence-missing. Without it they are left undone "
+                         "this reason (repeatable): re-upload, live-file, later-capture, "
+                         "captured-late, evidence-missing. Without it they are left undone "
                          "(needs-approval:<reason>); a line with several reasons needs "
                          "each of them allowed")
     ra.add_argument("--min-delay", type=float, default=2.0,

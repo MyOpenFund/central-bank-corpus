@@ -503,13 +503,17 @@ A paper that **may be newer than its row's date** is not written, in the dry run
 `--write`, without an explicit yes: the date never changes, so a later version would pass for
 the text known at that date. The outcome is `needs-approval:<reason>` (several joined by `+`),
 the row keeps its abstract page, and the summary counts these lines per bank and per reason
-(`needs_approval`; CSV columns `newer_reasons` and `newer_detail`). The reasons:
+(`needs_approval`; CSV columns `newer_reasons` and `newer_detail`, with the capture date when
+it is late). The reasons:
 
 - `re-upload`: a sign of a real re-upload. The chosen file's URL has an upload month
   (`/system/files/YYYY-MM/`, `/sites/…/files/YYYY-MM/`, `/uploads/YYYY/MM/`) after the row's
   month, or a revised or re-upload name (`_v2`, `revised`, `updated`, `_0`);
-- `live-file`: no Wayback capture passed, so the file on the site today was taken;
-- `captured-late`: only the capture is late (`revision_possible`), with neither sign above.
+- `live-file`: no Wayback capture passed, so the file on the site today was taken (any address
+  other than an archive one naming its capture, `/web/<14 digits>`);
+- `later-capture`: an older capture exists, but it failed the paper check or was dead, so a later
+  one was taken;
+- `captured-late`: only the capture is late (`revision_possible`), with none of the signs above.
   Expected for old papers, since the Wayback Machine starts in 1996;
 - `evidence-missing`: the evidence line lacks what the check needs. (No evidence line at all
   is an `error`, whatever is allowed.)

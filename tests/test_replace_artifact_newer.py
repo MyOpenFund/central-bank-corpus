@@ -109,6 +109,79 @@ def test_captured_late_only_when_no_other_sign(tmp_path):
         assert _one(s)["outcome"] == outcome, name
 
 
+@pytest.mark.parametrize("sign", [{"older_capture_rejected": True}, {"older_capture_dead": True},
+                                  {"chosen_is_first": False}])
+def test_a_capture_chosen_after_an_older_one_needs_its_own_yes(tmp_path, sign):
+    """The older capture was refused by the check, or could not be read: the
+    chosen one may be a revision, even a month after the row's date."""
+    url = _wb(f"{BDF}/f/wp33.pdf")
+    others = [x for x in ra.NEWER_REASONS if x != "later-capture"]
+    for name, allow, outcome in [("a", [], "needs-approval:later-capture"),
+                                 ("b", others, "needs-approval:later-capture"),
+                                 ("c", ["later-capture"], "swapped")]:
+        (tmp_path / name).mkdir()
+        cfg, s, _ = _go(tmp_path / name, url, allow=allow, **sign)
+        assert _one(s)["outcome"] == outcome
+    assert _rows(cfg)["d1"]["artifact_replaced"][-1]["allowed_newer"] == ["later-capture"]
+
+
+def test_later_capture_adds_to_the_other_reasons(tmp_path):
+    for name, url, ev, outcome in [
+            ("a", _wb(f"{BDF}/f/wp33_0.pdf"), {"older_capture_dead": True},
+             "re-upload+later-capture"),
+            ("b", f"{BDF}/f/wp33.pdf", {"older_capture_rejected": True},
+             "live-file+later-capture"),
+            # the planner never calls the site's file "first": no older capture here
+            ("c", f"{BDF}/f/wp33.pdf", {"chosen_is_first": False}, "live-file")]:
+        (tmp_path / name).mkdir()
+        _, s, _ = _go(tmp_path / name, url, **ev)
+        assert _one(s)["outcome"] == "needs-approval:" + outcome
+    (tmp_path / "first").mkdir()
+    _, s, _ = _go(tmp_path / "first", _wb(f"{BDF}/f/wp33.pdf"), chosen_is_first=True,
+                  older_capture_rejected=False)
+    assert _one(s)["outcome"] == "swapped"
+
+
+@pytest.mark.parametrize("prefix,capture", [
+    ("https://web.archive.org/web/20050801000000id_/", True),
+    ("http://web.archive.org/web/20050801000000/", True),
+    ("https://web.archive.org/web/2005id_/", False),            # redirects to some capture
+    ("https://web.archive.org/web/", False),                    # the newest one
+    ("https://web.archive.org/web/20050801000000*/", False),
+    ("https://web.archive.org/save/", False),
+    ("https://example.org/web/20050801000000id_/", False),
+])
+def test_only_a_dated_capture_is_not_a_live_file(tmp_path, prefix, capture):
+    _, s, _ = _go(tmp_path, prefix + f"{BDF}/f/wp33.pdf")
+    assert _one(s)["outcome"] == ("swapped" if capture else "needs-approval:live-file")
+
+
+def test_detail_gives_a_late_capture_date_with_any_reason(tmp_path):
+    late = dict(captured_at="2009-08-01T00:00:00Z", revision_possible=True)
+    for name, url in [("a", _wb(f"{BDF}/f/wp33.pdf")), ("b", _wb(f"{BDF}/f/wp33_0.pdf")),
+                      ("c", f"{BDF}/f/wp33.pdf")]:
+        (tmp_path / name).mkdir()
+        _, s, _ = _go(tmp_path / name, url, **late)
+        assert _one(s)["newer_detail"].count("captured 2009-08-01") == 1, name
+    (tmp_path / "d").mkdir()
+    _, s, _ = _go(tmp_path / "d", f"{BDF}/f/wp33.pdf")
+    assert "captured" not in _one(s)["newer_detail"]
+
+
+@pytest.mark.parametrize("change", [{"date": "2005-06-01"}, {"date_precision": "day"}])
+def test_row_date_moved_under_the_lock(tmp_path, monkeypatch, change):
+    real = ra.merge_rows_locked
+
+    def late(cfg, merges):
+        path = cfg.manifest_file("fr")
+        path.write_text(json.dumps({**json.loads(path.read_text()), **change}) + "\n")
+        return real(cfg, merges)
+    monkeypatch.setattr(ra, "merge_rows_locked", late)
+    cfg, s, _ = _go(tmp_path, _wb(f"{BDF}/f/wp33.pdf"))
+    assert _one(s)["outcome"] == "row-changed-since-plan"
+    assert _rows(cfg)["d1"]["mime_type"] == "text/html"
+
+
 @pytest.mark.parametrize("key", ["captured_at", "revision_possible", "reference_date"])
 def test_missing_evidence_is_suspect(tmp_path, key):
     url = _wb(f"{BDF}/f/wp33.pdf")
@@ -191,5 +264,6 @@ def test_cli_option_and_exit_code(tmp_path, monkeypatch, capsys):
     assert seen["allow_newer"] == ["live-file", "captured-late"]
     with pytest.raises(SystemExit):
         cli.main([*args, "--allow-newer", "anything"])
-    sub_choices = {"re-upload", "live-file", "captured-late", "evidence-missing"}
+    sub_choices = {"re-upload", "live-file", "captured-late", "evidence-missing",
+                   "later-capture"}
     assert sub_choices == set(ra.NEWER_REASONS)

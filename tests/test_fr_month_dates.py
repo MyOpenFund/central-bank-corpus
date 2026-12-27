@@ -136,16 +136,18 @@ def test_min_run_option(cfg, capsys):
     assert cli.main(["fr-month-dates", "--min-run", "1"]) == 1
 
 
-def test_row_changed_during_the_run_is_left_and_exits_3(cfg, monkeypatch, capsys):
+@pytest.mark.parametrize("change", [{"date": "2016-04-12"}, {"date_precision": "month"},
+                                    {"date_source": "pdf_meta"}])
+def test_row_changed_during_the_run_is_left_and_exits_3(cfg, monkeypatch, capsys, change):
     _store(cfg, Y2016)
     real = fmd.merge_rows_locked
 
     def late(cfg_, merges):
         rows = _read(cfg)
-        rows[0]["date"], rows[0]["date_source"] = "2016-04-12", "pdf_meta"
+        rows[0].update(change)
         _store(cfg, rows)
         return real(cfg_, merges)
     monkeypatch.setattr(fmd, "merge_rows_locked", late)
     assert cli.main(["fr-month-dates", "--write"]) == 3
     assert json.loads(capsys.readouterr().out)["counts"]["row-changed"] == 1
-    assert _read(cfg)[0]["date"] == "2016-04-12"
+    assert _read(cfg)[0] == {**Y2016[0], **change}

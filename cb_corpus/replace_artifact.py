@@ -86,9 +86,14 @@ a CSV with the columns `doc_id, action, candidates, note`:
     `re-upload`        the chosen file's URL has an upload month
                        (UPLOAD_MONTH_PATTERNS) after the row's month, or a
                        revised / re-upload name (`_v2`, `revised`, `_0`);
-    `live-file`        no capture passed, the file on the site today was taken;
+    `live-file`        no capture passed, the file on the site today was taken
+                       (any address but an archive one naming its capture,
+                       `/web/<14 digits>`);
+    `later-capture`    an older capture was refused by the paper check or was
+                       dead (older_capture_rejected, older_capture_dead, or a
+                       capture that is not the first: chosen_is_first false);
     `captured-late`    only the capture date: `revision_possible` (more than
-                       the planner's window after the date) and neither of the
+                       the planner's window after the date) and none of the
                        above;
     `evidence-missing` the evidence line lacks what the check needs
                        (captured_at, revision_possible, reference_date).
@@ -164,8 +169,11 @@ LABEL = "replace-artifact"
 
 #: Why a `paper` may be newer than its row's date (--allow-newer; see the
 #: module docstring).
-RE_UPLOAD, LIVE_FILE, CAPTURED_LATE, EVIDENCE_MISSING = NEWER_REASONS = (
-    "re-upload", "live-file", "captured-late", "evidence-missing")
+RE_UPLOAD, LIVE_FILE, LATER_CAPTURE, CAPTURED_LATE, EVIDENCE_MISSING = NEWER_REASONS = (
+    "re-upload", "live-file", "later-capture", "captured-late", "evidence-missing")
+#: Path of an archive address that names one capture; without the 14 digits the
+#: archive redirects to a capture of its choice.
+CAPTURE_PATH = re.compile(r"/web/\d{14}(?:[a-z]{2}_)?/")
 NEEDS_APPROVAL = "needs-approval:"
 #: A line waiting for its owner's approval (a `retire`): not allowable itself.
 OWNER_HELD = "owner"
@@ -312,8 +320,17 @@ def newer_reasons(row: dict, ev: dict, url: str) -> list[tuple[str, str]]:
         signs.append(f"file name {name}")
     if signs:
         out.append((RE_UPLOAD, ", ".join(signs)))
-    if (urlsplit(url).hostname or "") != "web.archive.org":
-        out.append((LIVE_FILE, "no capture passed"))
+    is_capture = (urlsplit(url).hostname == "web.archive.org"
+                  and CAPTURE_PATH.match(urlsplit(url).path) is not None)
+    if not is_capture:
+        out.append((LIVE_FILE, "not a dated capture"))
+    older = [text for key, text in (("older_capture_rejected", "an older capture was refused"),
+                                    ("older_capture_dead", "an older capture was dead"))
+             if ev.get(key)]
+    if not older and is_capture and ev.get("chosen_is_first") is False:
+        older = ["not the oldest capture"]
+    if older:
+        out.append((LATER_CAPTURE, ", ".join(older)))
     missing = [k for k in ("captured_at", "reference_date") if _date(ev.get(k)) is None]
     if not isinstance(ev.get("revision_possible"), bool):
         missing.append("revision_possible")
@@ -910,7 +927,10 @@ class _Run:
         newer = newer_reasons(row, ev, url)
         reasons = [reason for reason, _ in newer]
         res["newer_reasons"] = reasons
-        res["newer_detail"] = "; ".join(f"{reason}: {detail}" for reason, detail in newer)
+        details = [f"{reason}: {detail}" for reason, detail in newer]
+        if ev.get("revision_possible") and CAPTURED_LATE not in reasons and ev.get("captured_at"):
+            details.append(f"captured {str(ev['captured_at'])[:10]}")
+        res["newer_detail"] = "; ".join(details)
         held = [reason for reason in reasons if reason not in self.allow_newer]
         if held:
             self.held.add(plan.doc_id)
