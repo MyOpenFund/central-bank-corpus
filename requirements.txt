@@ -3,3 +3,4 @@ beautifulsoup4>=4.12
 lxml>=5.0
 pandas>=2.0
 python-dateutil>=2.9
+pypdf>=4.0
