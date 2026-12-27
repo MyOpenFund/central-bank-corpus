@@ -138,6 +138,19 @@ class MigrateGuards:
     exclude_doc_ids: frozenset = frozenset()
 
 
+def _title_keys_agree(bank: str, row_key, native_key) -> bool:
+    """Do a row's and a native record's keys name the same paper? Equality,
+    except de, whose key is (number, year): the row's year comes from the
+    RePEc handle and the native one from the file's date, so a paper filed
+    at the turn of the year differs by one year (DP 57/2018 is
+    ``2019-01-28-dkp-57-data.pdf``)."""
+    if native_key == row_key:
+        return True
+    if bank == "de" and isinstance(row_key, tuple) and isinstance(native_key, tuple):
+        return row_key[0] == native_key[0] and abs(row_key[1] - native_key[1]) <= 1
+    return False
+
+
 def read_exclude_file(path: str) -> frozenset:
     """doc_ids from an exclude file: one per line, ``#`` starts a comment,
     blank lines ignored."""
@@ -321,7 +334,8 @@ def build_report(bank: str, fetcher: Fetcher,
             # (de EconStor copies) keeps the title-only rule.
             native_key = key_from_pdf(native.document_url) if native is not None else None
             if (native is not None and bank in _KEY_IS_NUMBER and key is not None
-                    and (native_key != key if native_key is not None
+                    and (not _title_keys_agree(bank, key, native_key)
+                         if native_key is not None
                          else bank in guards.title_needs_native_number)):
                 summary["title_number_mismatch"] += 1
                 continue
@@ -423,6 +437,19 @@ def run_wp_migrate(bank_codes: Optional[Iterable[str]] = None,
     storage = Storage(cfg, fetcher)
     codes = [c for c in (bank_codes or _NATIVE.keys()) if c in _NATIVE]
 
+    # An excluded doc_id that names no row is a typo: in a --write run the
+    # row meant to be protected would be migrated (and, once bank_site, never
+    # revisited), so stop before any work. A dry run only warns.
+    if guards is not None and guards.exclude_doc_ids:
+        known = {r.get("doc_id") for r in storage.iter_manifest()}
+        unknown = sorted(guards.exclude_doc_ids - known)
+        if unknown:
+            msg = (f"{len(unknown)} excluded doc_id(s) not in the manifest: "
+                   f"{', '.join(unknown[:10])}")
+            if write:
+                raise ValueError(msg + " (fix the exclude file before --write)")
+            print(f"WARNING: {msg}", file=sys.stderr)
+
     results: dict[str, dict] = {}
     all_changes: list[dict] = []
     for bank in codes:
@@ -435,13 +462,6 @@ def run_wp_migrate(bank_codes: Optional[Iterable[str]] = None,
         applied = sum(1 for c in changes if c.get("date_from_native"))
         print(f"{bank}: {summary} (proposed changes: {len(changes)}; "
               f"date applied {applied}, date kept {len(changes) - applied})")
-
-    if guards is not None and guards.exclude_doc_ids:
-        known = {r.get("doc_id") for r in storage.iter_manifest()}
-        unknown = sorted(guards.exclude_doc_ids - known)
-        if unknown:
-            print(f"WARNING: {len(unknown)} excluded doc_id(s) not in the manifest: "
-                  f"{', '.join(unknown[:10])}", file=sys.stderr)
 
     if all_changes:
         out = csv_path or str(cfg.reports_dir / "wp_migrate.csv")

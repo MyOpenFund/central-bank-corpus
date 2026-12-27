@@ -93,8 +93,19 @@ def _degraded(counts, *failure_keys: str) -> int:
     return 3 if any((counts or {}).get(k, 0) for k in failure_keys) else 0
 
 
+def _positive_int(raw: str) -> int:
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"expected an int >= 1, got {raw!r}")
+    return n
+
+
 def _days_or_off(raw: str):
-    """A day limit for the wp-migrate guards: an int >= 0, or "off" (None)."""
+    """A day (or month) limit for the wp-migrate guards: an int >= 0, or
+    "off" (None)."""
     if str(raw).strip().lower() == "off":
         return None
     try:
@@ -281,7 +292,7 @@ def _main(argv: list[str] | None) -> int:
     wm.add_argument("--seq-max-days", type=_days_or_off, default=_g.seq_max_days,
                     help=f"keep the date when it is N days later than the median of "
                          f"the next paper numbers (default {_g.seq_max_days}; off)")
-    wm.add_argument("--seq-window", type=int, default=_g.seq_window,
+    wm.add_argument("--seq-window", type=_positive_int, default=_g.seq_window,
                     help=f"how many next paper numbers the sequence check reads "
                          f"(default {_g.seq_window})")
     wm.add_argument("--max-upload-gap-months", type=_days_or_off,
@@ -553,7 +564,7 @@ def _main(argv: list[str] | None) -> int:
         try:
             excluded = (wp_migrate.read_exclude_file(args.exclude)
                         if args.exclude else frozenset())
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             print(f"error: --exclude: {exc}", file=sys.stderr)
             return 2
         guards = wp_migrate.MigrateGuards(
@@ -561,8 +572,12 @@ def _main(argv: list[str] | None) -> int:
             seq_max_days=args.seq_max_days, seq_window=args.seq_window,
             max_upload_gap_months=args.max_upload_gap_months,
             exclude_doc_ids=excluded)
-        wp_migrate.run_wp_migrate(bank_codes=banks, csv_path=args.csv or None,
-                                  write=args.write, guards=guards)
+        try:
+            wp_migrate.run_wp_migrate(bank_codes=banks, csv_path=args.csv or None,
+                                      write=args.write, guards=guards)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         return 0
 
     if args.cmd == "c2-migrate":

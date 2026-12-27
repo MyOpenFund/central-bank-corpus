@@ -482,3 +482,46 @@ def test_cli_defaults_come_from_guards(monkeypatch):
     assert (g.max_earlier_days, g.max_later_days, g.seq_max_days) == \
         (d.max_earlier_days, d.max_later_days, d.seq_max_days)
     assert g.seq_window == 3 and g.max_upload_gap_months == 2
+
+
+# ---- second review ------------------------------------------------------
+
+def test_de_title_match_across_new_year_is_kept():
+    # DP 57: RePEc handle says 2018, the Bundesbank file is dated 2019-01-28
+    t = "A Year-End Discussion Paper"
+    native = [_native("de", "https://www.bundesbank.de/resource/blob/1/a/B/2019-01-28-dkp-57-data.pdf",
+                      date(2019, 1, 28), title=t)]
+    rows = [{"doc_id": "de57", "source_code": "de", "doc_type": "D1", "date": "2019-01-01",
+             "document_url": "https://www.econstor.eu/bitstream/10419/1/1/dp.pdf",
+             "source_url": "https://ideas.repec.org/p/zbw/bubdps/572018.html", "title": t}]
+    summary, changes = _report("de", native, rows)
+    assert summary["title_number_mismatch"] == 0 and _one(changes)["new_date"] == "2019-01-28"
+
+
+def test_de_title_match_two_years_apart_is_refused():
+    t = "Same Title Other Paper"
+    native = [_native("de", "https://www.bundesbank.de/resource/blob/1/a/B/2020-03-02-dkp-57-data.pdf",
+                      date(2020, 3, 2), title=t)]
+    rows = [{"doc_id": "de57b", "source_code": "de", "doc_type": "D1", "date": "2018-01-01",
+             "document_url": "https://www.econstor.eu/bitstream/10419/1/1/dp.pdf",
+             "source_url": "https://ideas.repec.org/p/zbw/bubdps/572018.html", "title": t}]
+    summary, changes = _report("de", native, rows)
+    assert changes == [] and summary["title_number_mismatch"] == 1
+
+
+def test_unknown_excluded_doc_id_stops_a_write(tmp_path, monkeypatch):
+    monkeypatch.setitem(wp_migrate._NATIVE, "fr", lambda fetcher: iter([]))
+    cfg = Config(data_dir=tmp_path)
+    Storage(cfg)
+    cfg.manifest_path.write_text(json.dumps(
+        _row("fr", "real", FR_OLD + "wp1.pdf", "2001-01-01", 1)) + "\n")
+    g = MigrateGuards(exclude_doc_ids=frozenset({"real", "typo"}))
+    with pytest.raises(ValueError, match="typo"):
+        wp_migrate.run_wp_migrate(bank_codes=["fr"], write=True, config=cfg, guards=g)
+    wp_migrate.run_wp_migrate(bank_codes=["fr"], write=False, config=cfg, guards=g)  # dry run: warns
+
+
+def test_cli_seq_window_must_be_positive():
+    from cb_corpus import cli
+    with pytest.raises(SystemExit):
+        cli.main(["wp-migrate", "--seq-window", "0"])
