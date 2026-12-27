@@ -413,6 +413,58 @@ rows differ in bank or doc type, is reported as `undecided` and left out of the 
 `alt_urls` do not count. With nothing left to retire the plan has no rows, and
 `replace-artifact` refuses it ("no rows"): that is the expected end state.
 
+### Maintenance: abstract pages to papers (TASK-175)
+
+About 3,500 rows (most D1 working papers found through RePEc: Fed FEDS/IFDP, Bank of
+Canada, SNB, RBA, ...) store the paper's **abstract page** (`text/html`), not the paper; the
+RAG cannot read them. Two steps, per bank, the second one reviewed:
+
+```bash
+python -m cb_corpus abstract-pdfs --bank us     # read-only: reports/abstract_pdfs/us_plan.csv,
+                                                #   us_evidence.jsonl, cache/<sha256>.pdf
+python -m cb_corpus replace-artifact --plan data/reports/abstract_pdfs/us_plan.csv \
+    --evidence data/reports/abstract_pdfs/us_evidence.jsonl \
+    --cache-dir data/reports/abstract_pdfs/cache          # dry-run, then the same with --write
+```
+
+`abstract-pdfs` reads each row's page politely (project User-Agent, `--min-delay` 2 s per
+host, robots.txt obeyed, a challenge answer such as AWS WAF's is a failure and never worked
+around, a host is stopped after `--stop-after-refusals` 5 refusals in a row) and decides,
+per row, with the rules of `cb_corpus/abstract_pdfs_rules.toml` (number shapes and PDF file
+names per series, non-paper words, host families, ...):
+
+- **retire** onto the row that already holds the paper: same URL and same paper number;
+  same title and same number; or the same bytes. A different number is never a duplicate
+  (FEDS 2008-30 and 2010-19 are earlier versions of 2014-24 and keep their own rows);
+- **paper**: the PDF the page links to whose file name carries the paper's number (from the
+  row's IDEAS `source_url`) and whose first `--title-pages` pages hold the title
+  (`--title-min-overlap` of its words within one window, or the whole title as a phrase
+  for titles under `--title-min-tokens` words). The **oldest** Wayback capture that passes,
+  over every known URL of the file, wins (point-in-time); the live file only when the
+  index answered and no capture passed (`--live-fallback`). The capture time and
+  `revision_possible` (capture later than the paper's date by more than
+  `--revision-window-days`) go to the evidence and then to the row. Bank of Canada: the
+  record id comes from the doi.org redirect and the files from the repository's OAI-PMH
+  interface (its record pages are behind a bot challenge and are never requested); old
+  bankofcanada.ca file URLs come from the Wayback index of their upload year;
+- **render-page** / **render-sections**: no PDF at all (BoJ pages, ECB pages, old RBA papers
+  whose PDF is dead: their section pages, joined in order);
+- **unresolved** (evidence only, with a reason): no matching PDF, no text layer (scans),
+  title mismatch, Wayback unavailable (exit 3: rerun later), robots, a stopped host, the
+  stored file no longer hashing to the row, ...
+
+The dates of a row never change; a date seen on the way (OAI record) is in the evidence.
+`replace-artifact` writes the PDF as a new file `<dir>/<doc_id>.pdf` (the abstract page is
+kept) and updates the row under the lock: for `paper`, `mime_type` application/pdf,
+`sha256` the PDF's, `html_path` removed, the page in `abstract_path`, `artifact_origin`,
+`artifact_url`, `artifact_captured_at`, `capture_lag_days`, `revision_possible`; for a
+rendering, the rendered-row convention (`html_path` = the page, `sha256` the page's). The
+previous `html_path` file goes to `raw_orphans/`. It refuses bytes other than the planned
+ones (`changed-since-plan`) and a row changed since the plan (`row-changed-since-plan`),
+both exit 3. Remove the cache after a clean write. `convert-html` and `retry-html` skip D1
+rows by default (`--skip-doctypes`): rendering an abstract page would hide that the paper
+is missing.
+
 Outcomes per row (JSON on stdout, `data/reports/replace_artifact.csv`): `replaced` /
 `would-replace`, `retired` / `would-retire`, `already-fixed` / `already-retired` (a rerun
 changes nothing), `unresolved` (every candidate failed, nothing written), `duplicate-of:…`,
@@ -642,7 +694,10 @@ cb_corpus/
   recover.py         recover-downloads (inventory-driven Wayback recovery)
   orphans.py         sweep-orphans (quarantine on-disk duplicates)
   pdf_audit.py       audit-pdfs (stored PDFs against the content check, read-only)
-  replace_artifact.py  replace-artifact (re-fetch or retire a bad artifact from a plan CSV)
+  replace_artifact.py  replace-artifact (re-fetch, retire, or swap an abstract page for its paper, from a plan CSV)
+  abstract_pdfs.py   abstract-pdfs (TASK-175 planner: abstract pages -> papers, read-only)
+  abstract_rules.py, abstract_pdfs_rules.toml, abstract_resolvers.py, abstract_dupes.py,
+  abstract_types.py, paper_check.py, polite.py   its rules, resolvers, duplicates, paper check, polite fetcher
   url_duplicates.py    url-duplicates (rows sharing one document URL, and their retire plan)
   document_url_migrate.py  migrate-document-url (one-shot: stored key pdf_url -> document_url)
   contract_migrate.py  migrate-contract (one-shot: stored rows -> documents contract)
