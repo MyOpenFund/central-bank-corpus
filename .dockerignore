@@ -8,3 +8,5 @@ __pycache__
 *.pyc
 .venv
 venv
+cb_corpus/library/documents.jsonl.gz
+dist

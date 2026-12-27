@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "myopenfund-central-bank-corpus"
+dynamic = ["version"]
+description = "List and download 40,000 official documents of 61 central banks: decisions, minutes, speeches, working papers, reports."
+readme = "docs/PACKAGE.md"
+requires-python = ">=3.11"
+# Code MIT; the list of documents (links and metadata) CC BY 4.0.
+license = "MIT AND CC-BY-4.0"
+license-files = ["LICENSE", "DATA_LICENSE"]
+authors = [{ name = "Marc Jeulin" }]
+maintainers = [{ name = "Marc Jeulin" }]
+keywords = ["myopenfund", "central-banks", "monetary-policy", "speeches", "working-papers", "open-data"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "requests>=2.31",
+    "protego>=0.4",
+    "platformdirs>=4",
+]
+
+[project.optional-dependencies]
+# The harvester that builds the list (`python -m cb_corpus`): internal, may change
+# at any time. With `requests`, the same requirements as requirements.txt.
+harvest = [
+    "beautifulsoup4>=4.12",
+    "lxml>=5.0",
+    "pandas>=2.0",
+    "python-dateutil>=2.9",
+    "pypdf>=4.0",
+    "cryptography>=3.1", # pypdf: AES-encrypted PDFs (Bank of England)
+]
+
+[project.scripts]
+central-bank-corpus = "cb_corpus.library.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/MyOpenFund/central-bank-corpus"
+Source = "https://github.com/MyOpenFund/central-bank-corpus"
+Issues = "https://github.com/MyOpenFund/central-bank-corpus/issues"
+Changelog = "https://github.com/MyOpenFund/central-bank-corpus/blob/master/CHANGELOG.md"
+Organization = "https://github.com/MyOpenFund"
+
+[tool.hatch.version]
+path = "cb_corpus/__init__.py"
+
+# hatch_build.py makes cb_corpus/library/documents.jsonl.gz from data/manifest.
+# Git ignores that file, so it is declared here or the build would leave it out.
+[tool.hatch.build]
+artifacts = ["cb_corpus/library/documents.jsonl.gz"]
+
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["cb_corpus", "hatch_build.py", "CHANGELOG.md", "DATA_LICENSE"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["cb_corpus"]

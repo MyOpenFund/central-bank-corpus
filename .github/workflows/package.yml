@@ -1,0 +1,80 @@
+name: package
+
+# Builds the distribution once, then installs it fresh on every supported Python.
+# No request to a bank: `list`, `info` and `download --dry-run` use no network.
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - "data/**"     # the nightly data commits change nothing here
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0     # the list names the last commit of data/manifest
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build
+        run: |
+          pip install build==1.6.1 twine==7.0.0
+          python -m build . --outdir dist
+          twine check --strict dist/*
+          python scripts/check_dist.py dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  install:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.13" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # No checkout: only the wheel is there, as for a user.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Install the wheel
+        run: pip install dist/*.whl
+      - name: The package folder becomes read-only
+        if: runner.os == 'Linux'
+        run: chmod -R a-w "$(python -c 'import cb_corpus, os; print(os.path.dirname(cb_corpus.__file__))')"
+      - name: Use it
+        run: |
+          central-bank-corpus info
+          central-bank-corpus banks
+          test "$(central-bank-corpus list --bank ecb --type A3 --limit 5 | wc -l)" -eq 5
+          central-bank-corpus list --format csv > all.csv
+          central-bank-corpus download --bank gb --type A3 --since 2020 --dry-run
+          python -c "from cb_corpus.library import download, load_list, select, update"
+      - name: The harvester still imports with its extra
+        run: |
+          pip install "$(ls dist/*.whl)[harvest]"
+          python -c "import cb_corpus.adapters.declarative as d; assert d.DEFAULT_TOML.is_file()"
+      - name: Its command line too (it locks files the POSIX way)
+        if: runner.os == 'Linux'
+        run: python -m cb_corpus list-banks

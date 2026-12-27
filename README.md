@@ -17,6 +17,19 @@ no machine-translated or model-generated text.
 > `python gen_corpus.py` → **`CORPUS.md`** (generated from the per-bank manifests, not committed).
 > 🤖 RAG handoff contract (schema, filters, citation): **`INGESTION_RAG.md`**.
 
+## Use the corpus: `pip install myopenfund-central-bank-corpus`
+
+List the documents, then download those of a bank, a type and a period from the sites that
+publish them (once the first version is on PyPI):
+
+```bash
+central-bank-corpus list --bank ecb --type A3 --since 2024
+central-bank-corpus download --bank ecb --type A3 --since 2024 --to my-documents
+```
+
+Guide: **[docs/PACKAGE.md](docs/PACKAGE.md)**. The rest of this page is about the harvester that
+builds the list; its commands (`python -m cb_corpus`) are internal and may change at any time.
+
 ## What's wired up
 
 - **BIS speech index** (`sources/bis_speeches.py`) → speeches (C1) for all 63 banks from the
