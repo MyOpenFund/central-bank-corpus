@@ -49,3 +49,7 @@ ECB_DOC_TYPES.md
 
 # Superpowers process artifacts (specs/plans) — kept outside this repository
 docs/superpowers/
+
+# The list of documents the package ships: made by hatch_build.py, never committed.
+cb_corpus/library/documents.jsonl.gz
+dist/
