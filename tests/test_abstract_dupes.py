@@ -129,11 +129,15 @@ def test_twins_first_gets_paper_others_retire_after():
     other = _paper("mm", "2006-1", "T", FED + "2006/200601/200601pap.pdf", "2006-01-01")
     out = resolve_twins([b, other, a], RULES)
     ids = [(e.doc_id, e.action) for e in out]
-    assert ids.index(("zz", "paper")) < ids.index(("aa", "retire"))
-    retire = next(e for e in out if e.doc_id == "aa")
-    assert retire.candidates == ["duplicate-of:zz"] and retire.match == "twin"
-    assert retire.review is True                            # numbers differ
+    assert ("zz", "paper") in ids
+    other_number = next(e for e in out if e.doc_id == "aa")
+    assert other_number.action == "unresolved"
+    assert other_number.evidence["reason"] == "twin-different-number:zz"
     assert ("mm", "paper") in ids
+    same = _paper("ab", "2005-33", "S", url, "2006-01-01")
+    out = resolve_twins([a, same], RULES)
+    retire = next(e for e in out if e.doc_id == "ab")
+    assert retire.candidates == ["duplicate-of:zz"] and retire.match == "twin" and not retire.review
 
 
 def test_twins_tie_earliest_date_then_doc_id():
@@ -153,3 +157,34 @@ def test_twins_by_same_url_different_sha_unresolved():
     out = resolve_twins([a, b], RULES)
     assert {(e.doc_id, e.action) for e in out} == {("a", "unresolved"), ("b", "unresolved")}
     assert all(e.evidence["reason"] == "twin-sha-mismatch" for e in out)
+
+
+def test_owner_without_number_linked_by_source_page():
+    page = "https://www.banque-france.fr/en/publications/privilege-lost"
+    owner = _pdf("own", None, None, "Privilege Lost? The Rise and Fall of a Dominant Global Currency",
+                 "https://www.banque-france.fr/system/files/wp932.pdf", bank="fr")
+    owner["source_url"] = page
+    row = _html("h1", "banfra", "932", "Privilege Lost? The Rise and Fall of a Dominant Global Currency",
+                page, bank="fr")
+    d = _check(DupIndex.from_rows([owner, row], RULES, CFG), row)
+    assert (d.owner, d.match, d.review) == ("own", "title", True)
+    unlinked = dict(owner, source_url="https://elsewhere.example/x",
+                    document_url="https://www.banque-france.fr/system/files/other.pdf")
+    assert _check(DupIndex.from_rows([unlinked, row], RULES, CFG), row).owner is None
+
+
+def test_owner_without_number_linked_by_file_name():
+    owner = _pdf("own", None, None, "Monetary policy and the euro", 
+                 "https://publications.banque-france.fr/sites/default/files/medias/documents/dt_639.pdf",
+                 bank="fr")
+    row = _html("h1", "banfra", "639", "Monetary policy and the euro",
+                "https://www.banque-france.fr/sites/default/files/medias/documents/dt_639.pdf", bank="fr")
+    d = _check(DupIndex.from_rows([owner, row], RULES, CFG), row)
+    assert d.owner == "own" and d.review is True
+
+
+def test_sha_owner_prefers_real_pdf_owner():
+    rendered = _pdf("aaa", "fedgfe", "2005-33", "T", FED + "r.pdf", sha="abc",
+                    html_path="raw/us/D1/2005/aaa.html")
+    real = _pdf("zzz", "fedgfe", "2005-33", "T", FED + "p.pdf", sha="abc")
+    assert DupIndex.from_rows([rendered, real], RULES, CFG).sha_owner("abc", "h") == "zzz"

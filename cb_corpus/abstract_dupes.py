@@ -22,8 +22,15 @@ for review except `sha` and `url` with number agreement.
 Twins: two in-scope rows whose chosen PDF is the same (same sha256, or same
 original URL). The one whose number the PDF's file name carries wins (then
 the earliest date, then the smallest doc_id) and gets `paper`; the others
-get `retire duplicate-of:<winner>`, listed after it. Same URL but different
+with the SAME number get `retire duplicate-of:<winner>`, listed after it. A
+twin with another number is an earlier version: unresolved
+(`twin-different-number:<winner>`), never retired. Same URL but different
 bytes (the server changed between two fetches) -> both unresolved.
+
+Title fallback for an owner without a paper number (native sources, e.g.
+Banque de France): same bank and title, plus a tie (the owner's source page
+is one of the row's URLs, or its file name carries the row's number);
+review=True.
 """
 from __future__ import annotations
 
@@ -48,6 +55,8 @@ class Dup:
 
 
 def url_key(url: str) -> str:
+    if not url or not url.strip():
+        return ""
     try:
         p = urlsplit(url.strip())
     except ValueError:
@@ -72,6 +81,7 @@ class DupIndex:
         self.by_url: dict[str, set[str]] = defaultdict(set)
         self.by_title: dict[tuple[str, str], set[str]] = defaultdict(set)
         self.by_sha: dict[str, set[str]] = defaultdict(set)
+        self.stampable: set[str] = set()
 
     @classmethod
     def from_rows(cls, rows, rules: Rules, cfg: Config) -> "DupIndex":
@@ -85,6 +95,7 @@ class DupIndex:
                 idx.by_sha[row["sha256"]].add(doc_id)
             if not is_stampable_owner(row, cfg):
                 continue
+            idx.stampable.add(doc_id)
             for u in [row.get("document_url") or ""] + list(row.get("alt_urls") or []):
                 if u:
                     idx.by_url[url_key(u)].add(doc_id)
@@ -104,6 +115,8 @@ class DupIndex:
         title = self._title(row)
         owners: list[str] = []
         for u in [row.get("document_url") or ""] + list(row.get("alt_urls") or []):
+            if not url_key(u):
+                continue
             for o in sorted(self.by_url.get(url_key(u), ())):
                 if o != me and o not in owners and self._scope(self.rows[o]) == scope:
                     owners.append(o)
@@ -124,18 +137,42 @@ class DupIndex:
         if not title:
             return Dup()
         same_title = sorted(o for o in self.by_title.get((scope, title), ()) if o != me)
-        if not same_title:
-            return Dup()
-        if len(same_title) > 1:
+        matches = []
+        for o in same_title:
+            orow = self.rows[o]
+            onum = paper_number(orow, self.rules)
+            if onum is not None:
+                if _same_number(number, onum):
+                    matches.append(o)
+            elif self._linked(row, orow, number):
+                matches.append(o)
+        if len(matches) > 1:
             return Dup(reason="ambiguous-title")
-        o = same_title[0]
-        if _same_number(number, paper_number(self.rows[o], self.rules)):
-            return Dup(o, "title", True)
+        if matches:
+            return Dup(matches[0], "title", True)
         return Dup()
 
+    def _linked(self, row: dict, owner: dict, number: Optional[PaperNumber]) -> bool:
+        """An owner without a paper number (a native-source row) is the same
+        paper as a same-title row when something ties them besides the
+        title: the owner's source page is one of the row's URLs, or the
+        owner's file name carries the row's number."""
+        mine = {url_key(u) for u in [row.get("document_url") or ""] + list(row.get("alt_urls") or [])}
+        mine.discard("")
+        theirs = {url_key(u) for u in [owner.get("source_url") or ""]
+                  + list(owner.get("alt_source_urls") or [])}
+        if mine & theirs:
+            return True
+        if number is not None:
+            return any(filename_carries(number, u, self.rules)
+                       for u in [owner.get("document_url") or ""] + list(owner.get("alt_urls") or [])
+                       if u)
+        return False
+
     def sha_owner(self, sha256: str, doc_id: str) -> Optional[str]:
-        others = sorted(d for d in self.by_sha.get(sha256, ()) if d != doc_id)
-        return others[0] if others else None
+        others = sorted((d not in self.stampable, d) for d in self.by_sha.get(sha256, ())
+                        if d != doc_id)
+        return others[0][1] if others else None
 
 
 def resolve_twins(entries: list[PlanEntry], rules: Rules) -> list[PlanEntry]:
@@ -153,7 +190,7 @@ def resolve_twins(entries: list[PlanEntry], rules: Rules) -> list[PlanEntry]:
     for key in ("sha256", "orig"):
         first: dict[str, str] = {}
         for e in papers:
-            k = e.sha256 if key == "sha256" else str(e.evidence.get("original_url") or e.url)
+            k = e.sha256 if key == "sha256" else url_key(str(e.evidence.get("original_url") or e.url))
             if not k:
                 continue
             if k in first:
@@ -182,14 +219,24 @@ def resolve_twins(entries: list[PlanEntry], rules: Rules) -> list[PlanEntry]:
 
         members.sort(key=rank)
         winner = members[0]
+        retired = []
         for m in members[1:]:
+            if not (_same_number(m.number, winner.number)
+                    or (m.number is None and winner.number is None)):
+                # Two numbers, one file: an earlier version whose own PDF is
+                # gone (point-in-time). Never retired onto the later paper.
+                m.action = "unresolved"
+                m.candidates = []
+                m.evidence["reason"] = f"twin-different-number:{winner.doc_id}"
+                m.evidence["action"] = "unresolved"
+                continue
             m.action = "retire"
             m.candidates = [f"duplicate-of:{winner.doc_id}"]
             m.match = "twin"
-            same = _same_number(m.number, winner.number)
-            m.review = not same
-            m.evidence.update(action="retire", match="twin", owner=winner.doc_id, review=m.review)
-        decided[winner.doc_id] = members[1:]
+            m.review = False
+            m.evidence.update(action="retire", match="twin", owner=winner.doc_id, review=False)
+            retired.append(m)
+        decided[winner.doc_id] = retired
 
     out: list[PlanEntry] = []
     moved = {m.doc_id for ms in decided.values() for m in ms}

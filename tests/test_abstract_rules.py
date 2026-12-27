@@ -109,6 +109,8 @@ def test_bdf_working_paper_names():
     assert filename_carries(n, "working_paper_712.pdf", RULES)
     assert filename_carries(n, "working-paper-712-2019-03-13_0.pdf", RULES)
     assert not filename_carries(n, "working-paper-7120-2019.pdf", RULES)
+    assert filename_carries(_num("banfra", "929"), "WP929_0.pdf", RULES)
+    assert not filename_carries(_num("banfra", "929"), "WP9290_0.pdf", RULES)
 
 
 def test_malformed_urls_and_lookalike_hosts():

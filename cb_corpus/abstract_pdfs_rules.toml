@@ -94,7 +94,7 @@ yearless_filename_patterns = ["rdp{seq}{suffix}.pdf"]
 [series.banfra]
 number_regex = ["^(?P<seq>\\d+)$"]
 filename_patterns = ["wp{seq}.pdf", "dt{seq}.pdf", "dt_{seq}.pdf", "working_paper_{seq}.pdf",
-  "working-paper-{seq}-{*}.pdf"]
+  "working-paper-{seq}-{*}.pdf", "wp{seq}_{*}.pdf", "dt{seq}_{*}.pdf"]
 
 [series.boeewp]
 number_regex = ["^(?P<seq>\\d+)$"]
