@@ -91,12 +91,15 @@ def _links(row: Mapping, page: bool, day: Optional[date]) -> list[str]:
     main = row["document_url"]
     others = [u for u in dict.fromkeys(row.get("alt_urls") or []) if u != main and _on_a_bank(u)]
     paper = row.get("artifact_url") if row.get("artifact_origin") == "paper" else None
-    if isinstance(paper, str) and _web_host(paper):
-        # The harvester had this row's abstract page, then found and checked its
-        # paper there. The page is no document any more: asking for it would only
-        # count against the site.
+    if isinstance(paper, str) and _web_host(paper) not in ("", "web.archive.org"):
+        # The harvester had this row's abstract page, then stored its paper. The
+        # link is the paper's address at the bank, even when the copy came from an
+        # archive. The page is no document any more: asking for it would only
+        # count against the site. alt_urls has the link stored last in front.
         kept = [main] if is_pdf_link(main) else []
-        return list(dict.fromkeys([paper, *kept, *others]))
+        alts = [u for u in row.get("alt_urls") or [] if u == paper or u in others]
+        first = [] if paper in alts else [paper]
+        return list(dict.fromkeys([*first, *alts, *kept]))
     if _OLD_BIS.match(main):
         # The BIS moved its speeches: the old link now answers with a web page.
         def distance(url: str) -> int:

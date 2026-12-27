@@ -108,14 +108,21 @@ def swapped(**kw):
 
 
 def test_an_abstract_page_with_its_paper_gives_the_paper_only():
-    d = swapped()       # FRASER is no bank's own domain: the harvester checked this very link
+    d = swapped()       # though FRASER is no bank's own domain
     assert (d.url, d.fallback_urls, d.format, d.stored_as_page) == (PAPER, (), "pdf", False)
 
 
 def test_the_paper_goes_before_the_other_links_of_a_bank():
     other = "https://www.federalreserve.gov/econres/feds/files/199626pap.pdf"
-    d = swapped(alt_urls=[other, PAPER, "https://libkey.io/x"])
+    d = swapped(alt_urls=[PAPER, other, "https://libkey.io/x"])
     assert (d.url, d.fallback_urls) == (PAPER, (other,))
+
+
+def test_a_paper_replaced_since_gives_the_later_link_first():
+    # `replace` puts the link it took in front of alt_urls and leaves artifact_url.
+    later = "https://www.federalreserve.gov/econres/feds/files/199626pap.pdf"
+    d = swapped(alt_urls=[later, PAPER])
+    assert (d.url, d.fallback_urls) == (later, (PAPER,))
 
 
 @pytest.mark.parametrize("main", [PAPER, "https://www.federalreserve.gov/a.pdf"])
@@ -126,7 +133,8 @@ def test_a_main_link_that_is_a_pdf_is_kept_after_the_paper(main):
 
 @pytest.mark.parametrize("kw", [
     {"artifact_url": None}, {"artifact_url": "ftp://x/y.pdf"}, {"artifact_url": "https://[bad"},
-    {"artifact_url": 3}, {"artifact_origin": "rendered-page"}])
+    {"artifact_url": 3}, {"artifact_url": "https://web.archive.org/web/2005id_/" + PAPER},
+    {"artifact_origin": "rendered-page"}])
 def test_without_a_usable_paper_link_the_main_link_stays(kw):
     assert swapped(alt_urls=[], **kw).url == ABSTRACT
 
