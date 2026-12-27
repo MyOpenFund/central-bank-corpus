@@ -244,6 +244,13 @@ def _main(argv: list[str] | None) -> int:
                          "plan has `paper` rows)")
     ra.add_argument("--cache-dir", default="",
                     help="TASK-175: the abstract-pdfs byte cache (PDFs by sha256)")
+    ra.add_argument("--allow-newer", action="append", default=[], metavar="REASON",
+                    choices=("re-upload", "live-file", "captured-late", "evidence-missing"),
+                    help="write the `paper` lines that may be newer than their row's date for "
+                         "this reason (repeatable): re-upload, live-file, captured-late, "
+                         "evidence-missing. Without it they are left undone "
+                         "(needs-approval:<reason>); a line with several reasons needs "
+                         "each of them allowed")
     ra.add_argument("--min-delay", type=float, default=2.0,
                     help="TASK-175 actions: seconds between two requests to one host "
                          "(default 2.0)")
@@ -480,6 +487,22 @@ def _main(argv: list[str] | None) -> int:
     cw.add_argument("--write", action="store_true",
                     help="write data/cadence.jsonl + update cadence_state.jsonl "
                          "(default: dry-run table only, no files touched)")
+
+    from .sources.bdf_wp import MIN_PLACEHOLDER_RUN as _min_run
+    fmd = sub.add_parser("fr-month-dates",
+                         help="Relabel stored Banque de France working papers whose day is a "
+                              "placeholder of the legacy year pages (the 1st or the last day "
+                              "of a month): date on the 1st, date_precision month, nothing "
+                              "else. No network. Dry-run unless --write (idempotent); JSON "
+                              "summary on stdout, CSV in reports/fr_month_dates.csv; exit 3 "
+                              "when a row changed during the run.")
+    fmd.add_argument("--write", action="store_true", help="apply to the manifest")
+    fmd.add_argument("--csv", default="",
+                     help="report CSV path (default reports/fr_month_dates.csv)")
+    fmd.add_argument("--min-run", type=int, default=_min_run,
+                     help="in a year that also has real days, the shortest run of consecutive "
+                          "papers on a 1st (or on a month end) read as placeholders "
+                          f"(default {_min_run}, at least 2)")
 
     mdu = sub.add_parser("migrate-document-url",
                          help="One-shot for the 2026-11-19 field rename: rename the stored "
@@ -749,7 +772,7 @@ def _main(argv: list[str] | None) -> int:
                                       if args.wayback_max_captures is None
                                       else args.wayback_max_captures),
                 evidence_path=args.evidence or None, cache_dir=args.cache_dir or None,
-                polite=polite)
+                polite=polite, allow_newer=args.allow_newer)
         except _ra.PlanError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -757,6 +780,11 @@ def _main(argv: list[str] | None) -> int:
         print(f"replace-artifact{' (dry-run)' if summary.dry_run else ''}: "
               f"{len(summary.rows)} plan rows {summary.counts} -> {summary.csv_path}",
               file=sys.stderr)
+        for bank, held in sorted(summary.needs_approval.items()):
+            print(f"replace-artifact: {bank}: {held['lines']} line(s) left undone, the paper may "
+                  f"be newer than the row's date: "
+                  + ", ".join(f"{k} {n}" for k, n in sorted(held.items()) if k != "lines"),
+                  file=sys.stderr)
         return _degraded(summary.counts, "error", "changed-since-plan", "row-changed-since-plan",
                          "orphan-move-failed", "fetch-failed")
 
@@ -853,6 +881,21 @@ def _main(argv: list[str] | None) -> int:
         from .cadence import run_cadence_watch
         run_cadence_watch(Config(), write=args.write)
         return 0
+
+    if args.cmd == "fr-month-dates":
+        import json as _json
+        from .fr_month_dates import run_fr_month_dates
+        try:
+            summary = run_fr_month_dates(Config(), write=args.write, csv_path=args.csv or None,
+                                         min_run=args.min_run)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(_json.dumps(summary))
+        print(f"fr-month-dates{' (dry-run)' if summary['dry_run'] else ''}: "
+              f"{summary['counts']} {summary['by_year']} -> {summary['csv_path']}",
+              file=sys.stderr)
+        return _degraded(summary["counts"], "row-changed")
 
     if args.cmd == "migrate-document-url":
         from . import document_url_migrate as _mdu

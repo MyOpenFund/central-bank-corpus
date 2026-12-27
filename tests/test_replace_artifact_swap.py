@@ -93,6 +93,7 @@ def _evidence(tmp_path, cfg, doc_id="d1", **over):
     row = {r["doc_id"]: r for r in iter_manifest_rows(cfg)}[doc_id]
     ev = {"doc_id": doc_id, "action": "paper", "sha256": sha(PDF), "winning_url": RAW,
           "original_url": PAP, "captured_at": "2005-08-01T00:00:00Z", "capture_lag_days": 31,
+          "reference_date": row["date"],
           "revision_possible": False, "row_sha256": row["sha256"],
           "row_local_path": row["local_path"], **over}
     p = tmp_path / "ev.jsonl"

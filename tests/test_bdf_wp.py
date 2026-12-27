@@ -160,6 +160,94 @@ def test_parse_legacy_year_falls_back_title_when_element2_missing():
     assert rows[0][3] == "Documents de travail n°99"
 
 
+# ---- parse_legacy_year: placeholder days, decided per group ------------
+
+def _page(*papers):
+    """A year page listing (number, "YYYY-MM-DD") in the given order."""
+    return "<html><body>" + "".join(
+        _row(cat=f'<span class="category">Documents de travail n°{n} :</span>',
+             date_span=f'<span class="date-display-single" content="{d}T00:00:00+02:00">x</span>',
+             pdf_link=f'<a href="/x/wp{n}.pdf">DL</a>') for n, d in papers) + "</body></html>"
+
+
+def _labels(*papers, **kw):
+    return {n: (d.isoformat(), prec)
+            for d, prec, n, _t, _u in parse_legacy_year(_page(*papers), BDF_LEGACY, **kw)}
+
+
+def test_page_with_two_kinds_of_placeholder_is_month():
+    """The 2013 page: month ends until July, 1sts from August, no real day."""
+    assert _labels((436, "2013-05-31"), (437, "2013-07-31"),
+                   (438, "2013-08-01"), (447, "2013-09-01")) == {
+        436: ("2013-05-01", "month"), 437: ("2013-07-01", "month"),
+        438: ("2013-08-01", "month"), 447: ("2013-09-01", "month")}
+
+
+def test_page_of_month_ends_only_is_month_even_with_one_row():
+    assert _labels((534, "2015-01-31")) == {534: ("2015-01-01", "month")}
+    assert _labels((534, "2015-01-01")) == {534: ("2015-01-01", "month")}
+    assert _labels((534, "2015-01-30")) == {534: ("2015-01-30", "day")}
+
+
+def test_page_of_real_days_only_is_untouched():
+    papers = [(1, "2017-01-25"), (2, "2017-02-22"), (3, "2017-03-09")]
+    assert _labels(*papers) == {n: (d, "day") for n, d in papers}
+
+
+def test_mixed_page_labels_runs_and_keeps_isolated_days():
+    """The 2016 page: a run of month ends, real days with lone month ends
+    between them, then a run of 1sts. Page order is newest first."""
+    got = _labels((611, "2016-12-16"), (609, "2016-11-01"), (608, "2016-11-01"),
+                  (606, "2016-11-01"), (605, "2016-10-31"), (604, "2016-10-30"),
+                  (603, "2016-09-30"), (602, "2016-09-29"), (599, "2016-08-31"),
+                  (598, "2016-07-31"), (581, "2016-02-29"))
+    assert {n for n, (_d, p) in got.items() if p == "month"} == {581, 598, 599, 606, 608, 609}
+    assert got[581][0] == "2016-02-01" and got[599][0] == "2016-08-01"
+    assert got[603] == ("2016-09-30", "day") and got[605] == ("2016-10-31", "day")
+
+
+def test_february_month_end_follows_the_leap_year():
+    """28 February ends the month in 2015, not in 2016 or 2000."""
+    real = (9, "2016-05-12")
+    assert _labels((1, "2016-02-28"), (2, "2016-02-28"), (3, "2016-02-28"), real)[2] == (
+        "2016-02-28", "day")
+    assert _labels((1, "2016-02-29"), (2, "2016-02-29"), (3, "2016-02-29"), real)[2] == (
+        "2016-02-01", "month")
+    assert _labels((1, "2015-02-28"), (2, "2015-02-28"), (3, "2015-02-28"),
+                   (9, "2015-05-12"))[2] == ("2015-02-01", "month")
+    assert _labels((1, "2000-02-29"), (2, "2000-02-28"))[2] == ("2000-02-28", "day")
+
+
+def test_run_does_not_cross_a_real_day_or_the_other_placeholder():
+    crossed = _labels((1, "2016-03-01"), (2, "2016-03-01"), (3, "2016-03-15"),
+                      (4, "2016-04-01"), (5, "2016-04-01"))
+    assert {p for _d, p in crossed.values()} == {"day"}
+    mixed = _labels((1, "2016-03-31"), (2, "2016-03-31"), (3, "2016-04-01"),
+                    (4, "2016-04-01"), (5, "2016-04-15"))
+    assert {p for _d, p in mixed.values()} == {"day"}
+
+
+def test_run_counts_papers_not_rows():
+    twice = parse_legacy_year(_page((1, "2016-03-31"), (1, "2016-03-31"), (2, "2016-03-31"),
+                                    (3, "2016-04-15")), BDF_LEGACY)
+    assert [prec for _d, prec, *_ in twice] == ["day"] * 4
+
+
+def test_run_length_is_a_parameter():
+    papers = [(663, "2018-02-28"), (664, "2018-02-28"), (665, "2018-03-07")]
+    assert _labels(*papers)[663] == ("2018-02-28", "day")
+    assert _labels(*papers, min_run=2)[663] == ("2018-02-01", "month")
+    with pytest.raises(ValueError):
+        _labels(*papers, min_run=1)
+
+
+def test_real_2019_page_keeps_its_lone_first_and_month_end():
+    rows = {n: (d, p) for d, p, n, _t, _u in
+            parse_legacy_year(_read("legacy_2019_variants.html"), BDF_LEGACY)}
+    assert rows[716] == (date(2019, 4, 1), "day")
+    assert {p for _d, p in rows.values()} == {"day"}
+
+
 # ---- _iter_legacy: fixture-fed fetcher --------------------------------
 
 class _FakeFetcher:
