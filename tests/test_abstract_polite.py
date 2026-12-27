@@ -196,3 +196,23 @@ def test_before_render_applies_robots_and_delay():
     assert clock.now - t0 >= 2.0 - 1e-9
     with pytest.raises(FetchRefused):
         p.before_render(A + "no/page")
+
+
+
+def test_host_timeout_override():
+    seen = []
+
+    class S(FakeSession):
+        def get(self, url, timeout=None, allow_redirects=True, stream=False):
+            seen.append((url, timeout))
+            return super().get(url, timeout, allow_redirects, stream)
+    f = Fetcher(Config(max_retries=1))
+    f.session = S({"https://web.archive.org/robots.txt": ROBOTS_OK,
+                   "https://web.archive.org/cdx": FakeResponse(200, b"[]"),
+                   A + "robots.txt": ROBOTS_OK, A + "x": FakeResponse(200, b"x")})
+    p = PoliteFetcher(f, min_delay=0, sleep=lambda s: None,
+                      host_timeouts={"web.archive.org": 300})
+    p.fetch("https://web.archive.org/cdx")
+    p.fetch(A + "x")
+    assert ("https://web.archive.org/cdx", 300.0) in seen
+    assert (A + "x", 30.0) in seen

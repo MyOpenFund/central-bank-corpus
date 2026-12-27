@@ -75,6 +75,7 @@ class PoliteFetcher:
     def __init__(self, fetcher: Fetcher, *, min_delay: float = 2.0,
                  stop_after_refusals: int = 5,
                  challenge_headers: Iterable[str] = ("x-amzn-waf-action",),
+                 host_timeouts: Optional[dict] = None,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
         if min_delay < 0:
@@ -86,6 +87,9 @@ class PoliteFetcher:
         self.min_delay = min_delay
         self.stop_after = stop_after_refusals
         self.challenge_headers = tuple(h.lower() for h in challenge_headers)
+        # host -> seconds, used as both the read timeout and the total download
+        # deadline (web.archive.org CDX answers a large prefix in ~100 s).
+        self.host_timeouts = {k.lower(): float(v) for k, v in (host_timeouts or {}).items()}
         self.clock, self.sleep = clock, sleep
         self._last: dict[str, float] = {}
         self._robots: dict[str, Optional[RobotFileParser]] = {}
@@ -150,15 +154,16 @@ class PoliteFetcher:
         last: Optional[Exception] = None
         for attempt in range(max(self.cfg.max_retries, 1)):
             self._wait(host)
+            slow = self.host_timeouts.get(host)
             try:
-                r = self.fetcher.session.get(url, timeout=self.cfg.timeout,
+                r = self.fetcher.session.get(url, timeout=slow or self.cfg.timeout,
                                              allow_redirects=allow_redirects, stream=True)
-                deadline = time.monotonic() + self.cfg.download_timeout
+                deadline = time.monotonic() + (slow or self.cfg.download_timeout)
                 chunks: list[bytes] = []
                 for chunk in r.iter_content(chunk_size=65536):
                     chunks.append(chunk)
                     if time.monotonic() > deadline:
-                        raise TimeoutError(f"download exceeded {self.cfg.download_timeout}s")
+                        raise TimeoutError(f"download exceeded {slow or self.cfg.download_timeout}s")
                 body = b"".join(chunks)
                 headers = {k.lower(): v for k, v in r.headers.items()}
                 status = int(r.status_code)

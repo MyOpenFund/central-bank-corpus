@@ -249,6 +249,9 @@ def _main(argv: list[str] | None) -> int:
                          "(default 2.0)")
     ra.add_argument("--stop-after-refusals", type=int, default=5,
                     help="TASK-175 actions: refusals in a row that stop a host (default 5)")
+    ra.add_argument("--wayback-timeout", type=float, default=300.0,
+                    help="TASK-175 actions: seconds allowed for one web.archive.org answer "
+                         "(default 300)")
 
     ap = sub.add_parser("abstract-pdfs",
                         help="TASK-175, read-only: for one bank's abstract-page rows "
@@ -284,6 +287,9 @@ def _main(argv: list[str] | None) -> int:
                     help="oldest distinct captures tried per URL form (default 10)")
     ap.add_argument("--mimes", default="text/html",
                     help="comma list of row mime types in scope (default text/html)")
+    ap.add_argument("--wayback-timeout", type=float, default=300.0,
+                    help="seconds allowed for one web.archive.org answer (read and total; "
+                         "a CDX prefix query can take ~100 s; default 300)")
     ap.add_argument("--ca-old-forms", choices=("required", "skip"), default="required",
                     help="Bank of Canada: read the Wayback index of the old "
                          "bankofcanada.ca files (default required)")
@@ -729,7 +735,8 @@ def _main(argv: list[str] | None) -> int:
             if any(p.action in _ra.SWAP_ACTIONS for p in _ra.load_plan(args.plan)):
                 polite = PoliteFetcher(_Fetcher(cfg), min_delay=args.min_delay,
                                        stop_after_refusals=args.stop_after_refusals,
-                                       challenge_headers=load_rules().g("challenge_headers", []))
+                                       challenge_headers=load_rules().g("challenge_headers", []),
+                                       host_timeouts={"web.archive.org": args.wayback_timeout})
         except _ra.PlanError:
             polite = None              # replace_artifacts reports the unusable plan
         except Exception as exc:  # noqa: BLE001 - a bad rules file or option
@@ -780,9 +787,13 @@ def _main(argv: list[str] | None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         rules = load_rules()
+        if args.wayback_timeout <= 0:
+            print("error: --wayback-timeout must be > 0", file=sys.stderr)
+            return 1
         polite = PoliteFetcher(_Fetcher(cfg), min_delay=opts.min_delay,
                                stop_after_refusals=opts.stop_after_refusals,
-                               challenge_headers=rules.g("challenge_headers", []))
+                               challenge_headers=rules.g("challenge_headers", []),
+                               host_timeouts={"web.archive.org": args.wayback_timeout})
         summary = run_abstract_pdfs(cfg, args.bank, fetcher=polite, rules=rules, opts=opts,
                                     doc_ids=doc_ids)
         print(_json.dumps(summary))
