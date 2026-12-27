@@ -117,6 +117,10 @@ def _days_or_off(raw: str):
     return n
 
 
+def _doctypes(text: str) -> tuple:
+    return tuple(t.strip() for t in (text or "").split(",") if t.strip())
+
+
 def main(argv: list[str] | None = None) -> int:
     """The CLI. A stored row or entry in a form this code no longer reads
     (models.ContractRowError: a manifest row outside the documents contract;
@@ -235,6 +239,60 @@ def _main(argv: list[str] | None) -> int:
     ra.add_argument("--wayback-max-captures", type=int, default=None,
                     help="captures tried for the `wayback` keyword, newest distinct "
                          "payloads first (default 10)")
+    ra.add_argument("--evidence", default="",
+                    help="TASK-175: the abstract-pdfs evidence JSONL (required when the "
+                         "plan has `paper` rows)")
+    ra.add_argument("--cache-dir", default="",
+                    help="TASK-175: the abstract-pdfs byte cache (PDFs by sha256)")
+    ra.add_argument("--min-delay", type=float, default=2.0,
+                    help="TASK-175 actions: seconds between two requests to one host "
+                         "(default 2.0)")
+    ra.add_argument("--stop-after-refusals", type=int, default=5,
+                    help="TASK-175 actions: refusals in a row that stop a host (default 5)")
+    ra.add_argument("--wayback-timeout", type=float, default=300.0,
+                    help="TASK-175 actions: seconds allowed for one web.archive.org answer "
+                         "(default 300)")
+
+    ap = sub.add_parser("abstract-pdfs",
+                        help="TASK-175, read-only: for one bank's abstract-page rows "
+                             "(text/html), find the paper's PDF (oldest Wayback capture "
+                             "that passes the number + title check), or a page to "
+                             "render, or a duplicate row; write a replace-artifact plan, "
+                             "an evidence JSONL and a byte cache under "
+                             "reports/abstract_pdfs/. Exit 3 when a row was left "
+                             "wayback-unavailable or a host was stopped.")
+    ap.add_argument("--bank", required=True, help="bank code (one bank per run)")
+    ap.add_argument("--doc-ids", default="", help="file with one doc_id per line (subset)")
+    ap.add_argument("--out-dir", default="",
+                    help="output folder (default reports/abstract_pdfs)")
+    ap.add_argument("--no-cache", action="store_true", help="do not keep the chosen PDFs")
+    ap.add_argument("--min-delay", type=float, default=2.0,
+                    help="seconds between two requests to one host (default 2.0)")
+    ap.add_argument("--stop-after-refusals", type=int, default=5,
+                    help="403/429/challenges in a row that stop a host (default 5)")
+    ap.add_argument("--title-pages", type=int, default=2,
+                    help="pages of the PDF searched for the title (default 2)")
+    ap.add_argument("--title-min-tokens", type=int, default=4,
+                    help="titles with fewer distinct words must match as a phrase (default 4)")
+    ap.add_argument("--title-min-overlap", type=float, default=0.8,
+                    help="share of the title's words found together (default 0.8)")
+    ap.add_argument("--revision-window-days", type=int, default=365,
+                    help="capture later than the paper's date by more than this "
+                         "-> revision_possible (default 365)")
+    ap.add_argument("--live-fallback", choices=("index-answered", "never"),
+                    default="index-answered",
+                    help="use the live PDF when the Wayback index answered but no "
+                         "capture passed (default), or never")
+    ap.add_argument("--wayback-max-captures", type=int, default=10,
+                    help="oldest distinct captures tried per URL form (default 10)")
+    ap.add_argument("--mimes", default="text/html",
+                    help="comma list of row mime types in scope (default text/html)")
+    ap.add_argument("--wayback-timeout", type=float, default=300.0,
+                    help="seconds allowed for one web.archive.org answer (read and total; "
+                         "a CDX prefix query can take ~100 s; default 300)")
+    ap.add_argument("--ca-old-forms", choices=("required", "skip"), default="required",
+                    help="Bank of Canada: read the Wayback index of the old "
+                         "bankofcanada.ca files (default required)")
 
     ud = sub.add_parser("url-duplicates",
                         help="Read-only: list rows whose document_url is one URL after "
@@ -255,6 +313,9 @@ def _main(argv: list[str] | None) -> int:
                        help="Render every text/html artifact to PDF (Chrome).")
     c.add_argument("--dry-run", action="store_true",
                    help="Show what would be converted without running Chrome.")
+    c.add_argument("--skip-doctypes", default="D1",
+                   help="comma list of doc types left alone (default D1: abstract pages, "
+                        "TASK-175); \"\" converts every type")
 
     bst = sub.add_parser("bis-speech-text",
                          help="Re-print stored HTML-only BIS speeches from their speech "
@@ -263,9 +324,12 @@ def _main(argv: list[str] | None) -> int:
     bst.add_argument("--write", action="store_true",
                      help="Replace the PDFs and append reports/bis_speech_text.jsonl.")
 
-    sub.add_parser("retry-html",
+    rh = sub.add_parser("retry-html",
                    help="Retry every still-failed text/html with escalating "
                         "strategies; write data/failed_urls.txt at the end.")
+    rh.add_argument("--skip-doctypes", default="D1",
+                    help="comma list of doc types left alone (default D1: abstract pages, "
+                         "TASK-175); \"\" retries every type")
 
     wm = sub.add_parser("wp-migrate",
                         help="WP v3: replace RePEc YYYY-MM-01 dates on existing "
@@ -544,7 +608,8 @@ def _main(argv: list[str] | None) -> int:
         return 0
 
     if args.cmd == "convert-html":
-        counts = convert_existing(dry_run=args.dry_run)
+        counts = convert_existing(dry_run=args.dry_run,
+                                  skip_doctypes=_doctypes(args.skip_doctypes))
         print("convert-html:", counts)
         return _degraded(counts, "error")
 
@@ -555,7 +620,7 @@ def _main(argv: list[str] | None) -> int:
         return bst_mod.exit_code(counts)
 
     if args.cmd == "retry-html":
-        counts = retry_failed()
+        counts = retry_failed(skip_doctypes=_doctypes(args.skip_doctypes))
         print("retry-html:", counts)
         return _degraded(counts, "still-fail")
 
@@ -661,12 +726,30 @@ def _main(argv: list[str] | None) -> int:
     if args.cmd == "replace-artifact":
         import json as _json
         from . import replace_artifact as _ra
+        from .abstract_rules import load_rules
+        from .http import Fetcher as _Fetcher
+        from .polite import PoliteFetcher
+        cfg = Config()
+        polite = None
+        try:
+            if any(p.action in _ra.SWAP_ACTIONS for p in _ra.load_plan(args.plan)):
+                polite = PoliteFetcher(_Fetcher(cfg), min_delay=args.min_delay,
+                                       stop_after_refusals=args.stop_after_refusals,
+                                       challenge_headers=load_rules().g("challenge_headers", []),
+                                       host_timeouts={"web.archive.org": args.wayback_timeout})
+        except _ra.PlanError:
+            polite = None              # replace_artifacts reports the unusable plan
+        except Exception as exc:  # noqa: BLE001 - a bad rules file or option
+            print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
         try:
             summary = _ra.replace_artifacts(
-                Config(), args.plan, write=args.write, csv_path=args.csv or None,
+                cfg, args.plan, write=args.write, csv_path=args.csv or None,
                 wayback_max_captures=(_ra.DEFAULT_WAYBACK_MAX_CAPTURES
                                       if args.wayback_max_captures is None
-                                      else args.wayback_max_captures))
+                                      else args.wayback_max_captures),
+                evidence_path=args.evidence or None, cache_dir=args.cache_dir or None,
+                polite=polite)
         except _ra.PlanError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -674,7 +757,53 @@ def _main(argv: list[str] | None) -> int:
         print(f"replace-artifact{' (dry-run)' if summary.dry_run else ''}: "
               f"{len(summary.rows)} plan rows {summary.counts} -> {summary.csv_path}",
               file=sys.stderr)
-        return _degraded(summary.counts, "error")
+        return _degraded(summary.counts, "error", "changed-since-plan", "row-changed-since-plan",
+                         "orphan-move-failed", "fetch-failed")
+
+    if args.cmd == "abstract-pdfs":
+        import json as _json
+        from .abstract_pdfs import PlanOpts, run_abstract_pdfs
+        from .abstract_rules import load_rules
+        from .http import Fetcher as _Fetcher
+        from .polite import PoliteFetcher
+        cfg = Config()
+        try:
+            out_dir = Path(args.out_dir) if args.out_dir else cfg.reports_dir / "abstract_pdfs"
+            opts = PlanOpts(
+                min_delay=args.min_delay, stop_after_refusals=args.stop_after_refusals,
+                title_pages=args.title_pages, title_min_tokens=args.title_min_tokens,
+                title_min_overlap=args.title_min_overlap,
+                revision_window_days=args.revision_window_days,
+                live_fallback=args.live_fallback,
+                wayback_max_captures=args.wayback_max_captures,
+                mimes=tuple(m.strip() for m in args.mimes.split(",") if m.strip()),
+                cache_dir=None if args.no_cache else out_dir / "cache",
+                ca_old_forms=args.ca_old_forms, out_dir=out_dir)
+            doc_ids = None
+            if args.doc_ids:
+                doc_ids = {l.strip().lower() for l in Path(args.doc_ids).read_text().splitlines()
+                           if l.strip()}
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        rules = load_rules()
+        if args.wayback_timeout <= 0:
+            print("error: --wayback-timeout must be > 0", file=sys.stderr)
+            return 1
+        polite = PoliteFetcher(_Fetcher(cfg), min_delay=opts.min_delay,
+                               stop_after_refusals=opts.stop_after_refusals,
+                               challenge_headers=rules.g("challenge_headers", []),
+                               host_timeouts={"web.archive.org": args.wayback_timeout})
+        try:
+            summary = run_abstract_pdfs(cfg, args.bank, fetcher=polite, rules=rules, opts=opts,
+                                        doc_ids=doc_ids)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(_json.dumps(summary))
+        print(f"abstract-pdfs {args.bank}: {summary['rows']} rows {summary['counts']} "
+              f"unresolved {summary['unresolved']} -> {summary['plan']}", file=sys.stderr)
+        return 3 if summary["degraded"] else 0
 
     if args.cmd == "url-duplicates":
         import json as _json
