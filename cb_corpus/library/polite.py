@@ -35,7 +35,8 @@ def user_agent() -> str:
 class Politeness:
     delay_seconds: float = 2.0          # between two requests to a host; at least 1
     retries: int = 2                    # after a 429, a 5xx or a network error
-    max_retry_after: float = 300.0      # a host asking for longer, here or in robots.txt, is left alone
+    max_retry_after: float = 300.0      # a host asking for a longer wait is left alone
+    max_crawl_delay: float = 300.0      # the same, for the delay its robots.txt asks for
     max_consecutive_failures: int = 5   # then the host is left alone for this run
     max_redirects: int = 10
     timeout: float = 30.0               # without a byte
@@ -48,7 +49,7 @@ class Politeness:
             v = getattr(self, name)
             if isinstance(v, bool) or not isinstance(v, int) or v < low:
                 raise ValueError(f"{name} must be a whole number, {low} or more, got {v!r}")
-        for name, low in (("delay_seconds", 1), ("max_retry_after", 0),
+        for name, low in (("delay_seconds", 1), ("max_retry_after", 0), ("max_crawl_delay", 0),
                           ("timeout", 1), ("download_timeout", 1)):
             v = getattr(self, name)
             if (isinstance(v, bool) or not isinstance(v, (int, float))
@@ -176,7 +177,7 @@ class PoliteClient:
         if host.robots is None:
             host.robots = self._read_robots(url, name)
             asked = float(host.robots.crawl_delay(TOOL) or 0)
-            if asked > self.politeness.max_retry_after:
+            if asked > self.politeness.max_crawl_delay:
                 self._stop(name, f"its robots.txt asks for {asked:.0f} s between two requests")
             host.delay = max(host.delay, asked)
             host.ready_at = max(host.ready_at, self._clock() + host.delay)
