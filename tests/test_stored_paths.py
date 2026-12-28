@@ -67,6 +67,7 @@ def test_round_trip(tmp_path):
 
 # --- writers and readers ----------------------------------------------------
 
+import hashlib  # noqa: E402
 import json  # noqa: E402
 
 from cb_corpus.models import DocRecord  # noqa: E402
@@ -166,6 +167,8 @@ def test_convert_html_reads_and_writes_the_contract_form(elsewhere, monkeypatch)
     [row] = list(iter_manifest_rows(elsewhere))
     assert row["local_path"] == "raw/ecb/A3/2024/abc123.pdf"
     assert row["html_path"] == "raw/ecb/A3/2024/abc123.html"
+    assert row["local_sha256"] == hashlib.sha256(pdf_body(b"%PDF-1.4 ok")).hexdigest()
+    assert row["sha256"] is None                        # the page's hash is not touched
 
 
 def test_retry_html_reads_and_writes_the_contract_form(elsewhere, monkeypatch):
@@ -183,6 +186,35 @@ def test_retry_html_reads_and_writes_the_contract_form(elsewhere, monkeypatch):
     [row] = list(iter_manifest_rows(elsewhere))
     assert row["local_path"] == "raw/ecb/A3/2024/abc123.pdf"
     assert row["html_path"] == "raw/ecb/A3/2024/abc123.html"
+    assert row["local_sha256"] == hashlib.sha256(pdf_body(b"%PDF-1.4 ok")).hexdigest()
+    assert row["sha256"] is None                        # the page's hash is not touched
+
+
+def test_retry_html_adopts_a_pdf_with_its_hash(elsewhere, monkeypatch):
+    from cb_corpus import retry_html as retry_mod
+    html = _seed_html_row(elsewhere, "contract")
+    html.with_suffix(".pdf").write_bytes(pdf_body(b"%PDF-1.4 left by a killed run"))
+    monkeypatch.setattr(retry_mod, "find_chrome", lambda: "/fake/chrome")
+    counts = retry_mod.retry_failed(elsewhere, parallelism=1, resolver=public_resolver)
+    assert counts.get("already-pdf") == 1
+    [row] = list(iter_manifest_rows(elsewhere))
+    assert row["local_sha256"] == hashlib.sha256(
+        pdf_body(b"%PDF-1.4 left by a killed run")).hexdigest()
+
+
+def test_retry_html_leaves_the_row_when_the_pdf_cannot_be_read_back(elsewhere, monkeypatch):
+    from cb_corpus import retry_html as retry_mod
+    html = _seed_html_row(elsewhere, "contract")
+    html.with_suffix(".pdf").write_bytes(pdf_body(b"%PDF-1.4 x"))
+    before = elsewhere.manifest_file("ecb").read_bytes()
+    monkeypatch.setattr(retry_mod, "find_chrome", lambda: "/fake/chrome")
+
+    def unreadable(path):
+        raise PermissionError(path)
+    monkeypatch.setattr(retry_mod, "file_sha256", unreadable)
+    counts = retry_mod.retry_failed(elsewhere, parallelism=1, resolver=public_resolver)
+    assert counts == {"refused": 0, "still-fail": 1}     # counted once
+    assert elsewhere.manifest_file("ecb").read_bytes() == before
 
 
 @pytest.mark.parametrize("cmd", ["convert-html", "retry-html"])

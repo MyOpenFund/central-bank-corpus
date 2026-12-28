@@ -131,6 +131,11 @@ class DocRecord:
     # documents contract); read with Config.resolve_stored_path.
     local_path: Optional[str] = None   # filled after download — the canonical artifact (PDF preferred)
     html_path: Optional[str] = None    # set when source was HTML — the original HTML sibling file
+    # sha256 of the file at `local_path`, for a row whose stored file is a
+    # conversion of what was fetched (`sha256` stays the fetched page's).
+    # Optional manifest key: absent when the file is stored as fetched. Every
+    # writer that changes such a file refreshes the key or removes it.
+    local_sha256: Optional[str] = None
     # Date-quality metadata. `date_precision` is how precise `date` is;
     # `date_source` is where that date came from. A month- or year-precision
     # date is stored as the FIRST DAY of the period (see cb_corpus/dates.py).
@@ -213,6 +218,8 @@ class DocRecord:
             d["date_kind"] = kind
         else:
             del d["date_kind"]              # optional key: absent, never null
+        if not self.local_sha256:
+            del d["local_sha256"]           # optional key: absent, never null
         d["doc_id"] = self.doc_id
         d["year"] = self.year
         # documents contract: `corpus` first, the bank as `source_code` (the

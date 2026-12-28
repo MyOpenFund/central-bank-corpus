@@ -83,6 +83,7 @@ Fields useful for ingestion:
 | `alt_source_urls` | optional, rare: other landing pages that pointed at the same bytes (dedup only) |
 | `doc_id` | stable primary key (ideal as a document `id` in the store) |
 | `sha256` | change detection / ingestion idempotence. The hash of the document **as the bank served it**: for a rendered page, the HTML's, not the PDF's |
+| `local_sha256` | only on a page rendered to PDF: the hash of the PDF at `local_path`. Key absent = the file is stored as fetched and `sha256` is its hash (or the row was written before December 2026 and `local-sha256 --write` has not run) |
 
 ---
 

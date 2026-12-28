@@ -489,6 +489,18 @@ def _main(argv: list[str] | None) -> int:
                     help="write data/cadence.jsonl + update cadence_state.jsonl "
                          "(default: dry-run table only, no files touched)")
 
+    lsh = sub.add_parser("local-sha256",
+                         help="Fill local_sha256, the hash of the stored file, on the rows whose "
+                              "file is a PDF made from the fetched page. Hashes the files on "
+                              "disk, no network. Dry-run unless --write (idempotent); a stored "
+                              "hash that differs from its file is reported, never overwritten. "
+                              "JSON summary on stdout, CSV in reports/local_sha256.csv; exit 3 "
+                              "when a row was left without a sure hash.")
+    lsh.add_argument("--write", action="store_true", help="apply to the manifests")
+    lsh.add_argument("--banks", default="", help="restrict to bank codes")
+    lsh.add_argument("--csv", default="",
+                     help="report CSV path (default reports/local_sha256.csv)")
+
     from .sources.bdf_wp import MIN_PLACEHOLDER_RUN as _min_run
     fmd = sub.add_parser("fr-month-dates",
                          help="Relabel stored Banque de France working papers whose day is a "
@@ -897,6 +909,16 @@ def _main(argv: list[str] | None) -> int:
               f"{summary['counts']} {summary['by_year']} -> {summary['csv_path']}",
               file=sys.stderr)
         return _degraded(summary["counts"], "row-changed")
+
+    if args.cmd == "local-sha256":
+        import json as _json
+        from .local_sha256 import FAILURES, run_local_sha256
+        summary = run_local_sha256(Config(), write=args.write, bank_codes=banks,
+                                   csv_path=args.csv or None)
+        print(_json.dumps(summary))
+        print(f"local-sha256{' (dry-run)' if summary['dry_run'] else ''}: "
+              f"{summary['counts']} -> {summary['csv_path']}", file=sys.stderr)
+        return _degraded(summary["counts"], *FAILURES)
 
     if args.cmd == "migrate-document-url":
         from . import document_url_migrate as _mdu

@@ -277,6 +277,12 @@ def test_since_after_until_is_refused():
         lf.select([], since="2016", until="2015")
 
 
+def test_the_hash_of_a_rendering_changes_nothing_for_a_reader():
+    """`local_sha256` is about the harvester's own copy, which nobody downloads."""
+    page = dict(html_path="raw/a.html", document_url="https://www.ecb.europa.eu/a.html")
+    assert doc(**page, local_sha256="cd" * 32) == doc(**page)
+
+
 # -- the real data ---------------------------------------------------------
 
 @pytest.mark.skipif(not MANIFESTS.is_dir(), reason="no data/ here")

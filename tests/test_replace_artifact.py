@@ -393,6 +393,7 @@ def test_dry_run_writes_nothing(tmp_path):
 def test_rendered_row_keeps_its_html_sibling(tmp_path):
     html_path = "raw/ecb/A3/2020/rend.html"
     row = _row("rend", "ecb", content=TRUNCATED, doc_type="A3", html_path=html_path)
+    row["local_sha256"] = sha(TRUNCATED)
     cfg = _setup(tmp_path, [(row, TRUNCATED)])
     sib = cfg.data_dir / "raw/ecb/A3/2020/rend.html"
     sib.write_bytes(b"<html>the source</html>")
@@ -402,6 +403,7 @@ def test_rendered_row_keeps_its_html_sibling(tmp_path):
     assert sib.read_bytes() == b"<html>the source</html>"
     new = _rows(cfg)["rend"]
     assert new["html_path"] == html_path
+    assert new["sha256"] == sha(GOOD) and "local_sha256" not in new   # no conversion any more
     assert new["local_path"] == row["local_path"]
     assert _file(cfg, row).read_bytes() == GOOD
 
