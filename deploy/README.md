@@ -246,7 +246,9 @@ pages to papers), one bank per PR, smallest first (gb, fr, jp, es, ecb, au, ch, 
 3. `command: [..., "replace-artifact", "--plan", "/app/data/reports/abstract_pdfs/gb_plan.csv",
    "--evidence", "/app/data/reports/abstract_pdfs/gb_evidence.jsonl", "--cache-dir",
    "/app/data/reports/abstract_pdfs/cache"]`, then the same with `"--write"`, then once
-   more (only `already-fixed` / `already-retired`); put `list-banks` back in the same PR;
+   more (only `already-fixed` / `already-retired`, and the `needs-approval:…` lines: papers
+   that may be newer than their row's date, written only with `"--allow-newer", "<reason>"`
+   once the owner said yes for that bank and reason); put `list-banks` back in the same PR;
 4. `audit-pdfs`, then the vault ingestion and a data-orchestrator run limited to the bank;
 5. remove `reports/abstract_pdfs/cache/` once the bank's write is clean (it holds every
    chosen PDF, a few GB for us).

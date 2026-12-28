@@ -76,6 +76,33 @@ a CSV with the columns `doc_id, action, candidates, note`:
   from_url, previous_sha256, previous_local_path, previous_html_path,
   previous_mime_type, to_local_path, to_sha256, note}. The merge re-checks the row's
   sha256 and local_path under the lock (`row-changed-since-plan`).
+  A paper that may be newer than the row's date is NOT written, in a dry run
+  as with `--write`, unless its reasons are allowed (`--allow-newer REASON`,
+  repeatable; the plan file is per bank, so a yes is given per bank and per
+  reason). The row's date never changes, and a text newer than its date would
+  be served as if known then. Outcome `needs-approval:<reason>[+<reason>]`
+  (the reasons not allowed), nothing fetched, row untouched, exit code
+  unaffected (a line left undone on purpose, like `unresolved`). The reasons:
+    `re-upload`        the chosen file's URL has an upload month
+                       (UPLOAD_MONTH_PATTERNS) after the row's month, or a
+                       revised / re-upload name (`_v2`, `revised`, `_0`);
+    `live-file`        no capture passed, the file on the site today was taken
+                       (any address but an archive one naming its capture,
+                       `/web/<14 digits>`);
+    `later-capture`    an older capture was refused by the paper check or was
+                       dead (older_capture_rejected, older_capture_dead, or a
+                       capture that is not the first: chosen_is_first false);
+    `captured-late`    only the capture date: `revision_possible` (more than
+                       the planner's window after the date) and none of the
+                       above;
+    `evidence-missing` the evidence line lacks what the check needs
+                       (captured_at, revision_possible, reference_date).
+  A row dated to the year only is compared by year, with the planner's
+  reference date. A day or month row whose date is no longer the evidence's
+  reference date is `row-changed-since-plan`. No evidence line at all stays an
+  `error`: its bytes cannot be tied to the row, whatever is allowed. The
+  allowed reasons go to the `artifact_replaced` entry (`allowed_newer`).
+  A `retire` onto a row held back this way is `needs-approval:owner`.
 * `action=render-page` / `render-sections` (TASK-175): `candidates` are the
   page URL(s), rendered by headless Chrome (render guard, PDF check) and, for
   sections, joined in plan order. Same new path; the row follows the
@@ -111,11 +138,13 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
+from urllib.parse import unquote, urlsplit
 
 from .config import Config
 from .http import Fetcher
@@ -126,6 +155,7 @@ from .storage import render_pdf_checked
 from .sources.wayback import pdf_captures, raw_url
 from .storage import (Storage, _atomic_write_bytes, is_stampable_owner, iter_manifest_rows,
                       merge_rows_locked, normalize_url, pdf_file_problem, remove_rows_locked)
+from .wp_migrate import MigrateGuards
 
 PLAN_COLUMNS = ("doc_id", "action", "candidates", "note")
 ACTIONS = ("replace", "retire", "paper", "render-page", "render-sections")
@@ -136,13 +166,33 @@ SHA_TOKEN = "sha256:"
 WAYBACK = "wayback"
 DUPLICATE_OF = "duplicate-of:"
 LABEL = "replace-artifact"
+
+#: Why a `paper` may be newer than its row's date (--allow-newer; see the
+#: module docstring).
+RE_UPLOAD, LIVE_FILE, LATER_CAPTURE, CAPTURED_LATE, EVIDENCE_MISSING = NEWER_REASONS = (
+    "re-upload", "live-file", "later-capture", "captured-late", "evidence-missing")
+#: Path of an archive address that names one capture; without the 14 digits the
+#: archive redirects to a capture of its choice.
+CAPTURE_PATH = re.compile(r"/web/\d{14}(?:[a-z]{2}_)?/")
+NEEDS_APPROVAL = "needs-approval:"
+#: A line waiting for its owner's approval (a `retire`): not allowable itself.
+OWNER_HELD = "owner"
+_GUARDS = MigrateGuards()
+#: Upload month (year, month) in a file URL: the wp-migrate folder (fr), the
+#: same folder on other Drupal sites, WordPress (Bank of Canada).
+UPLOAD_MONTH_PATTERNS = (_GUARDS.upload_folder_pattern,
+                         r"/sites/[^/]+/files/(\d{4})-(\d{2})/",
+                         r"/uploads/(\d{4})/(\d{2})/")
+#: Revised or re-upload file names: the wp-migrate revision markers, and the
+#: `_0`, `_1` a CMS adds when a file of that name exists already.
+REUPLOAD_NAME_PATTERNS = (_GUARDS.revised_pattern, r"_\d\.pdf$")
 #: Default cap on the Wayback captures tried for the `wayback` keyword (the
 #: newest distinct payloads). CLI: --wayback-max-captures.
 DEFAULT_WAYBACK_MAX_CAPTURES = 10
 
 CSV_FIELDS = ("line", "doc_id", "bank_code", "action", "outcome", "winning_url",
               "old_size", "new_size", "old_sha256", "new_sha256", "owner_doc_id",
-              "tried", "note", "error", "artifact_origin")
+              "tried", "note", "error", "artifact_origin", "newer_reasons", "newer_detail")
 
 
 class PlanError(ValueError):
@@ -165,6 +215,9 @@ class ReplaceSummary:
     csv_path: str
     counts: dict = field(default_factory=dict)     # outcome (duplicate-of collapsed) -> n
     rows: list = field(default_factory=list)       # one result dict per plan row
+    #: bank -> {"lines": lines held back, reason: lines held back for it}; a
+    #: line with two reasons counts under both.
+    needs_approval: dict = field(default_factory=dict)
 
 
 def load_plan(path) -> list[PlanRow]:
@@ -241,10 +294,58 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+def _date(value: Any) -> Optional[_dt.date]:
+    try:
+        return _dt.date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return None
+
+
+def newer_reasons(row: dict, ev: dict, url: str) -> list[tuple[str, str]]:
+    """(reason, detail) per sign that the chosen paper (`url`, evidence line
+    `ev`) may be newer than `row`'s date; see the module docstring."""
+    out: list[tuple[str, str]] = []
+    precise = row.get("date_precision") in ("day", "month")
+    ref = _date(row.get("date")) if precise else _date(ev.get("reference_date"))
+    path = unquote(urlsplit(url).path)           # a capture URL ends with the original's path
+    signs = []
+    uploads = [(int(y), int(m)) for p in UPLOAD_MONTH_PATTERNS for y, m in re.findall(p, path)
+               if 1 <= int(m) <= 12]
+    if ref is not None and uploads:
+        up = max(uploads)
+        if up > (ref.year, ref.month) if precise else up[0] > ref.year:
+            signs.append(f"uploaded {up[0]}-{up[1]:02d}")
+    name = path.rsplit("/", 1)[-1]
+    if any(re.search(p, name, re.I) for p in REUPLOAD_NAME_PATTERNS):
+        signs.append(f"file name {name}")
+    if signs:
+        out.append((RE_UPLOAD, ", ".join(signs)))
+    is_capture = (urlsplit(url).hostname == "web.archive.org"
+                  and CAPTURE_PATH.match(urlsplit(url).path) is not None)
+    if not is_capture:
+        out.append((LIVE_FILE, "not a dated capture"))
+    older = [text for key, text in (("older_capture_rejected", "an older capture was refused"),
+                                    ("older_capture_dead", "an older capture was dead"))
+             if ev.get(key)]
+    if not older and is_capture and ev.get("chosen_is_first") is False:
+        older = ["not the oldest capture"]
+    if older:
+        out.append((LATER_CAPTURE, ", ".join(older)))
+    missing = [k for k in ("captured_at", "reference_date") if _date(ev.get(k)) is None]
+    if not isinstance(ev.get("revision_possible"), bool):
+        missing.append("revision_possible")
+    if missing:
+        out.append((EVIDENCE_MISSING, "no " + ", ".join(missing)))
+    if not out and ev["revision_possible"]:
+        out.append((CAPTURED_LATE, f"captured {ev['captured_at'][:10]}, dated {ref}"))
+    return out
+
+
 class _Run:
     def __init__(self, cfg: Config, *, write: bool, fetcher, wayback_max_captures: int,
                  now: Optional[str], polite=None, renderer=None,
-                 evidence: Optional[dict] = None, cache_dir: Optional[Path] = None):
+                 evidence: Optional[dict] = None, cache_dir: Optional[Path] = None,
+                 allow_newer=()):
         self.cfg, self.write, self.fetcher = cfg, write, fetcher
         self.wayback_max = wayback_max_captures
         self.now = now
@@ -252,6 +353,8 @@ class _Run:
         self.renderer = renderer
         self.evidence = evidence or {}
         self.cache_dir = Path(cache_dir) if cache_dir else None
+        self.allow_newer = frozenset(allow_newer)
+        self.held: set[str] = set()                     # paper rows waiting for approval
         self.would_swap: set[str] = set()
         self.would_sha: dict[str, str] = {}             # dry run: planned sha -> doc_id
         self.rows: dict[str, dict] = {}
@@ -480,6 +583,12 @@ class _Run:
         if owner is None:
             raise _RowError(f"owner {owner_id!r} is not in any manifest")
         row = self.rows.get(plan.doc_id)
+        if owner_id in self.held and row is not None:
+            # The owner still holds its abstract page: this line waits with it.
+            res["bank_code"] = row.get(SOURCE_KEY) or ""
+            res["newer_reasons"], res["newer_detail"] = [OWNER_HELD], f"{owner_id} is held back"
+            res["outcome"] = f"{NEEDS_APPROVAL}{OWNER_HELD}"
+            return
         if not self.write and owner_id in self.would_swap and row is not None:
             # Twins (TASK-175): the owner is swapped to its paper by an earlier
             # line of this plan; a dry run cannot check it as a PDF owner yet.
@@ -726,15 +835,20 @@ class _Run:
         if (ev.get("row_sha256") != row.get("sha256")
                 or ev.get("row_local_path") != row.get("local_path")):
             raise _RowChanged()
+        if (plan.action == "paper" and ev.get("reference_date")
+                and row.get("date_precision") in ("day", "month")
+                and _date(ev["reference_date"]) != _date(row.get("date"))):
+            raise _RowChanged()              # the evidence judged another date
 
     def _merge_swap(self, plan: PlanRow, row: dict, apply) -> None:
         """Run `apply(r)` on the row under its bank's lock, after checking the
         row is still the one the run read."""
         changed: list[bool] = []
-        want_sha, want_lp = row.get("sha256"), row.get("local_path")
+        keys = ("sha256", "local_path", "date", "date_precision")
+        want = [row.get(k) for k in keys]
 
         def merge(r: dict) -> bool:
-            if r.get("sha256") != want_sha or r.get("local_path") != want_lp:
+            if [r.get(k) for k in keys] != want:
                 changed.append(True)
                 return False
             apply(r)
@@ -810,6 +924,18 @@ class _Run:
             res["owner_doc_id"] = others[0]
             res["outcome"] = f"{DUPLICATE_OF}{others[0]}"
             return
+        newer = newer_reasons(row, ev, url)
+        reasons = [reason for reason, _ in newer]
+        res["newer_reasons"] = reasons
+        details = [f"{reason}: {detail}" for reason, detail in newer]
+        if ev.get("revision_possible") and CAPTURED_LATE not in reasons and ev.get("captured_at"):
+            details.append(f"captured {str(ev['captured_at'])[:10]}")
+        res["newer_detail"] = "; ".join(details)
+        held = [reason for reason in reasons if reason not in self.allow_newer]
+        if held:
+            self.held.add(plan.doc_id)
+            res["outcome"] = NEEDS_APPROVAL + "+".join(held)
+            return
         body, adopt = None, False
         if new_path.is_file() and _disk(new_path)[1] == want:
             body, adopt = new_path.read_bytes(), True
@@ -844,6 +970,8 @@ class _Run:
 
         def apply(r: dict) -> None:
             entry = self._entry(plan, r, url, new_rel, want)
+            if reasons:
+                entry["allowed_newer"] = reasons
             hist = r.get("artifact_replaced") or []
             if isinstance(hist, dict):
                 hist = [hist]
@@ -991,10 +1119,15 @@ def replace_artifacts(cfg: Config, plan_path, *, write: bool = False, fetcher=No
                       csv_path=None,
                       wayback_max_captures: int = DEFAULT_WAYBACK_MAX_CAPTURES,
                       now: Optional[str] = None, evidence_path=None, cache_dir=None,
-                      polite=None, renderer=None) -> ReplaceSummary:
+                      polite=None, renderer=None, allow_newer=()) -> ReplaceSummary:
     """Run the plan (see the module docstring). Raises PlanError for an
     unusable plan; every per-row problem is an `error` outcome instead.
+    `allow_newer`: the NEWER_REASONS whose `paper` lines may be written.
     `now` (ISO string) pins the audit timestamps (tests)."""
+    unknown = sorted(set(allow_newer) - set(NEWER_REASONS))
+    if unknown:
+        raise PlanError(f"--allow-newer: unknown reason(s) {', '.join(unknown)} "
+                        f"(expected {', '.join(NEWER_REASONS)})")
     if wayback_max_captures < 1:
         raise PlanError("--wayback-max-captures must be >= 1")
     plan = load_plan(plan_path)
@@ -1007,7 +1140,8 @@ def replace_artifacts(cfg: Config, plan_path, *, write: bool = False, fetcher=No
     out = Path(csv_path) if csv_path else cfg.reports_dir / "replace_artifact.csv"
     run = _Run(cfg, write=write, fetcher=fetcher or Fetcher(cfg),
                wayback_max_captures=wayback_max_captures, now=now, polite=polite,
-               renderer=renderer, evidence=evidence, cache_dir=cache_dir)
+               renderer=renderer, evidence=evidence, cache_dir=cache_dir,
+               allow_newer=allow_newer)
     summary = ReplaceSummary(dry_run=not write, plan=str(plan_path), csv_path=str(out))
     seen: set[str] = set()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1021,7 +1155,12 @@ def replace_artifacts(cfg: Config, plan_path, *, write: bool = False, fetcher=No
             writer.writerow(_csv_line(res))
             report.flush()
     summary.counts = dict(Counter(r["outcome"].split(":")[0] if r["outcome"].startswith(
-        DUPLICATE_OF) else r["outcome"] for r in summary.rows))
+        (DUPLICATE_OF, NEEDS_APPROVAL)) else r["outcome"] for r in summary.rows))
+    for r in summary.rows:
+        if r["outcome"].startswith(NEEDS_APPROVAL):
+            bank = summary.needs_approval.setdefault(r["bank_code"], {"lines": 0})
+            for key in ("lines", *r["outcome"][len(NEEDS_APPROVAL):].split("+")):
+                bank[key] = bank.get(key, 0) + 1
     return summary
 
 
@@ -1032,7 +1171,8 @@ def _run_row(run: "_Run", p: PlanRow, seen: set[str]) -> dict:
                            "action": p.action, "outcome": "error", "winning_url": "",
                            "old_size": None, "new_size": None, "old_sha256": "",
                            "new_sha256": "", "owner_doc_id": "", "tried": [],
-                           "note": p.note, "error": "", "artifact_origin": ""}
+                           "note": p.note, "error": "", "artifact_origin": "",
+                           "newer_reasons": [], "newer_detail": ""}
     try:
         if not p.doc_id:
             raise _RowError("empty doc_id")
@@ -1064,6 +1204,7 @@ def _run_row(run: "_Run", p: PlanRow, seen: set[str]) -> dict:
 def _csv_line(r: dict) -> dict:
     line = {k: r.get(k) for k in CSV_FIELDS}
     line["tried"] = " | ".join(f"{t['url']}: {t['reason']}" for t in r["tried"])
+    line["newer_reasons"] = "+".join(r["newer_reasons"])
     for k in ("old_size", "new_size"):
         line[k] = "" if line[k] is None else line[k]
     return line

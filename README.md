@@ -430,7 +430,7 @@ Outcomes per row (JSON on stdout, `data/reports/replace_artifact.csv`): `replace
 `would-replace`, `retired` / `would-retire`, `already-fixed` / `already-retired` (a rerun
 changes nothing), `unresolved` (every candidate failed, nothing written), `duplicate-of:…`,
 `error` (unknown doc_id or action, refused owner, ...); for the TASK-175 actions below,
-`swapped` / `would-swap`, `rendered` / `would-render`, `changed-since-plan`,
+`swapped` / `would-swap`, `needs-approval:…`, `rendered` / `would-render`, `changed-since-plan`,
 `row-changed-since-plan`, `fetch-failed` and `orphan-move-failed` (the row is swapped but
 its stale page could not be moved). A rerun says `already-fixed` only
 if the winning candidate still serves the same bytes: a live URL whose file changed since
@@ -497,9 +497,66 @@ kept) and updates the row under the lock: for `paper`, `mime_type` application/p
 rendering, the rendered-row convention (`html_path` = the page, `sha256` the page's). The
 previous `html_path` file goes to `raw_orphans/`. It refuses bytes other than the planned
 ones (`changed-since-plan`) and a row changed since the plan (`row-changed-since-plan`),
-both exit 3. Remove the cache after a clean write. `convert-html` and `retry-html` skip D1
+both exit 3. Remove the cache after a clean write.
+
+A paper that **may be newer than its row's date** is not written, in the dry run as with
+`--write`, without an explicit yes: the date never changes, so a later version would pass for
+the text known at that date. The outcome is `needs-approval:<reason>` (several joined by `+`),
+the row keeps its abstract page, and the summary counts these lines per bank and per reason
+(`needs_approval`; CSV columns `newer_reasons` and `newer_detail`, with the capture date when
+it is late). The reasons:
+
+- `re-upload`: a sign of a real re-upload. The chosen file's URL has an upload month
+  (`/system/files/YYYY-MM/`, `/sites/…/files/YYYY-MM/`, `/uploads/YYYY/MM/`) after the row's
+  month, or a revised or re-upload name (`_v2`, `revised`, `updated`, `_0`);
+- `live-file`: no Wayback capture passed, so the file on the site today was taken (any address
+  other than an archive one naming its capture, `/web/<14 digits>`);
+- `later-capture`: an older capture exists, but it failed the paper check or was dead, so a later
+  one was taken;
+- `captured-late`: only the capture is late (`revision_possible`), with none of the signs above.
+  Expected for old papers, since the Wayback Machine starts in 1996;
+- `evidence-missing`: the evidence line lacks what the check needs. (No evidence line at all
+  is an `error`, whatever is allowed.)
+
+The yes is given per reason, for the bank whose plan it is; a line with several reasons needs
+each of them:
+
+```bash
+python -m cb_corpus replace-artifact --plan data/reports/abstract_pdfs/us_plan.csv \
+    --evidence data/reports/abstract_pdfs/us_evidence.jsonl \
+    --cache-dir data/reports/abstract_pdfs/cache --allow-newer captured-late    # repeatable
+```
+
+What was allowed is kept in the row's `artifact_replaced` entry (`allowed_newer`). A row
+dated to the year only is compared by year. If the row's date changed since the plan, the line
+is `row-changed-since-plan`: plan again. A `retire` onto a row held back is
+`needs-approval:owner` and waits with it. These lines are left undone on purpose, like
+`unresolved`: they do not change the exit code (0 when nothing else failed).
+
+`convert-html` and `retry-html` skip D1
 rows by default (`--skip-doctypes`): rendering an abstract page would hide that the paper
 is missing.
+
+### Maintenance: Banque de France placeholder days (fr-month-dates)
+
+The bank's legacy year pages show the 1st or the last day of the month where they do not know
+the day. `sources/bdf_wp.py` labels such dates `month` (dated the 1st): a page whose dates are
+all on a 1st or a month end, and, in a page that also has real days, a run of at least
+`MIN_PLACEHOLDER_RUN` (3) consecutive papers all on a 1st or all on a month end. A lone 1st or
+month end among real days stays `day`. Rows stored before that rule carry a false exact day;
+this command applies the same rule to them, from the manifest alone (no network):
+
+```bash
+python -m cb_corpus fr-month-dates            # dry-run: JSON counts per year + data/reports/fr_month_dates.csv
+python -m cb_corpus fr-month-dates --write    # apply, then re-run: only kept-isolated left
+```
+
+It reads the fr D1 rows with `date_source` bank_site and a `day` that comes from the legacy
+pages (not from the new site, whose days are stated) and changes `date` and `date_precision`,
+nothing else: the year never moves, and `doc_id`, paths and URLs do not depend on the day. The
+report also lists the lone 1sts and month ends it keeps (`kept-isolated`). `--min-run` sets the
+run length. The manifest is replaced atomically under its lock. Exit 3 when a row changed
+during the run (`row-changed`, left alone), 1 on a bad option.
 
 ### Maintenance: migrate-document-url (one-shot, 2026-11-19)
 
@@ -731,6 +788,7 @@ cb_corpus/
   vocabulary.py      vocabulary.json (documents-contract codes, generated from the code)
   convert.py / retry_html.py   HTML -> PDF migration and retries
   wp_migrate.py      WP v3 date migration (native bank-site dates, zero re-download)
+  fr_month_dates.py  fr-month-dates (stored Banque de France placeholder days -> month)
   wp_dates.py        WP v3 day recovery (PDF /CreationDate + Wayback, committed index)
   repec_check.py     RePEc completeness audit + repec-reconcile
   c2_migrate.py      one-shot ECB C2 enrichment from foedb

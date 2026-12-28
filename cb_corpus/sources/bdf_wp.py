@@ -18,13 +18,16 @@ Two publication systems (fr native WP design, 2026-08-24):
   pattern. 1995 is a confirmed gap (404); any other missing/absent/empty year
   page is skipped the same way (per boj_wp's pattern).
 
-  Days are a uniform CMS placeholder of "01" for older years (no real day was
-  ever recorded) but genuine for later years. Since a paper's own row gives no
-  way to tell "true 1st" from "placeholder 1st" in isolation, precision is
-  decided PER YEAR PAGE from the full sample: if every row on the page falls
-  on day 1, the page is month precision (dates normalized to day 1); if any
-  row shows a different day, that proves the page carries real days, so ALL
-  its rows (including any genuine 1sts) are trusted as day precision.
+  Many of the days are CMS placeholders, not days: the 1st of the month (all
+  of the older years; also 2000 and August-December 2013) or its last day
+  (January-July 2013, all of 2015, February-August 2016). A single row cannot
+  tell "true 1st" from "placeholder 1st", so precision is decided PER GROUP
+  (:func:`month_placeholders`): a page whose dates are all on a 1st or a month
+  end is month precision; in a page that also shows real days, a run of at
+  least ``MIN_PLACEHOLDER_RUN`` papers with consecutive places in paper-number
+  order, all on a 1st or all on a month end, is month precision too. Any
+  other row, an isolated 1st or month end included, is day precision. A
+  ``month`` row is dated the 1st of its month.
 
 - **New** ``www.banque-france.fr/en/publications-and-research/our-main-publications/working-papers``
   — the paginated (``?page=0..N``, 12/paper, newest-first) listing (2018 ->
@@ -53,14 +56,15 @@ bounded mode (``since`` set) walks the new system only -- the legacy archive
 is frozen at 2023 and can never have anything newer, so skipping it is a
 pure fetch-economy win; full mode (``since=None``) walks and merges both,
 keyed on the WP number, with the new system's record winning any overlap
-(2018-2023) since it carries day precision where legacy is usually month.
+(2018-2023) since its days are stated, where legacy ones may be placeholders.
 """
 from __future__ import annotations
 
+import calendar
 import re
 import sys
 from datetime import date
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Sequence
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -79,6 +83,64 @@ _LEGACY_LAST_YEAR = 2023
 
 _NUM_RE = re.compile(r"n°\s*(\d+)", re.I)
 _DMY_RE = re.compile(r"(\d{1,2})/(\d{1,2})/((?:19|20)\d{2})")
+
+
+#: Shortest run of papers, all on a 1st or all on a month end, read as
+#: placeholders inside a page that also shows real days. Checked on the stored
+#: rows (December 2026): 3 and 4 give the same groups; 2 would also take two real
+#: days, WP 663 and 664, both published on 28 February 2018; 5 would lose the
+#: four papers of 2000 and the four of November 2016.
+MIN_PLACEHOLDER_RUN = 3
+
+# What a date says about its day (month_placeholders).
+FIRST, END, REAL, MONTH = "first", "end", "real", "month"
+
+
+def day_kind(d: date) -> str:
+    """FIRST (the 1st), END (the last day of its month) or REAL."""
+    if d.day == 1:
+        return FIRST
+    return END if d.day == calendar.monthrange(d.year, d.month)[1] else REAL
+
+
+def month_placeholders(papers: Sequence[tuple[Optional[int], str]],
+                       min_run: int = MIN_PLACEHOLDER_RUN) -> list[str]:
+    """Which papers of ONE year page carry a placeholder instead of a day.
+
+    `papers`: (paper number, kind) per row, in any order; the kind is
+    :func:`day_kind`'s, REAL for a day known from elsewhere, or MONTH for a row
+    already labelled month. Returns one value per row: ``"page"`` (no REAL day
+    on the whole page), ``"run"`` (in a run of at least `min_run` papers, all
+    FIRST or all END) or ``""`` (keep the day).
+
+    A run follows the paper numbers present, so a missing number does not end
+    it. It counts papers, not rows (a number listed twice counts once), and
+    ends at any other kind, at a number whose rows disagree, and at a MONTH
+    row: labelling a run never makes its neighbours longer runs, so applying
+    the rule again changes nothing. A row without a number is in no run."""
+    if min_run < 2:
+        raise ValueError(f"min_run must be >= 2, got {min_run} (1 would take every 1st "
+                         f"and every month end for a placeholder)")
+    placeholder = (FIRST, END)
+    if not any(kind == REAL for _n, kind in papers):
+        return ["page" if kind in placeholder else "" for _n, kind in papers]
+    kinds: dict[int, set] = {}
+    for number, kind in papers:
+        if number is not None:
+            kinds.setdefault(number, set()).add(kind)
+    in_run: set[int] = set()
+    run: list[int] = []
+    run_kind = None
+    for number in [*sorted(kinds), None]:           # None closes the last run
+        ks = kinds.get(number, set())
+        kind = next(iter(ks)) if len(ks) == 1 else None
+        if kind != run_kind or kind not in placeholder:
+            if len(run) >= min_run:
+                in_run.update(run)
+            run, run_kind = [], kind
+        if kind in placeholder:
+            run.append(number)
+    return ["run" if number in in_run else "" for number, _kind in papers]
 
 
 def _legacy_row_date(row) -> Optional[date]:
@@ -102,7 +164,8 @@ def _legacy_row_date(row) -> Optional[date]:
     return None
 
 
-def parse_legacy_year(html: str, base_url: str = BDF_LEGACY
+def parse_legacy_year(html: str, base_url: str = BDF_LEGACY,
+                      min_run: int = MIN_PLACEHOLDER_RUN
                       ) -> list[tuple[Optional[date], str, int, str, str]]:
     """From a BdF legacy year-listing page, return (date, precision, number,
     title, document_url) per paper.
@@ -110,7 +173,7 @@ def parse_legacy_year(html: str, base_url: str = BDF_LEGACY
     Content-based: each ``div.node-publication`` block is one paper. A row
     missing its number, date, or PDF link is malformed and is skipped with a
     stderr warning rather than raising or silently dropping the whole page.
-    See the module docstring for the per-page precision rule.
+    See :func:`month_placeholders` for the precision rule.
     """
     soup = BeautifulSoup(html, "lxml")
     parsed: list[tuple[date, int, str, str]] = []
@@ -147,13 +210,11 @@ def parse_legacy_year(html: str, base_url: str = BDF_LEGACY
     if not parsed:
         return []
 
-    # Per-page precision: any non-1 day proves the page carries real days.
-    page_is_day = any(d.day != 1 for d, *_ in parsed)
-    prec = "day" if page_is_day else "month"
     out: list[tuple[Optional[date], str, int, str, str]] = []
-    for d, number, title, document_url in parsed:
-        dd = d if page_is_day else date(d.year, d.month, 1)
-        out.append((dd, prec, number, title, document_url))
+    flags = month_placeholders([(number, day_kind(d)) for d, number, *_ in parsed], min_run)
+    for (d, number, title, document_url), flag in zip(parsed, flags):
+        out.append((d.replace(day=1) if flag else d, "month" if flag else "day",
+                    number, title, document_url))
     return out
 
 
@@ -375,7 +436,7 @@ def discover_fr_wp(fetcher: Fetcher, since: Optional[date] = None,
     WP number (continuous across both systems -- see module docstring). The
     1994-2023 legacy archive and the 2018-present new site overlap on
     2018-2023; for any number present in both, the NEW system's record wins
-    (its date is day precision, the legacy row is usually month precision).
+    (its day is stated, the legacy one may be a placeholder).
     Each number is yielded exactly once. `years` restricts the legacy walk
     to those calendar years (ignored in bounded mode, where legacy doesn't
     run at all).
