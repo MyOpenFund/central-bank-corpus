@@ -148,6 +148,8 @@ def test_save_keeps_the_page_and_prints_only_the_speech_text(tmp_path, monkeypat
     assert rec.mime_type == "application/pdf" and rec.local_path.endswith(".pdf")
     assert st.cfg.resolve_stored_path(rec.local_path).read_bytes().startswith(b"%PDF")
     assert rec.sha256 == hashlib.sha256(PAGE).hexdigest()
+    pdf = st.cfg.resolve_stored_path(rec.local_path).read_bytes()
+    assert rec.local_sha256 == hashlib.sha256(pdf).hexdigest() != rec.sha256
 
 
 def test_failed_local_print_is_a_failed_download(tmp_path, monkeypatch):

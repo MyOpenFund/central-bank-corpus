@@ -22,7 +22,8 @@ a CSV with the columns `doc_id, action, candidates, note`:
   `--write`, the bytes replace the row's artifact atomically at the SAME path
   (`storage._atomic_write_bytes`; an `html_path` sibling of a rendered row is
   left alone), then the row is updated under its bank's sidecar lock
-  (`storage.merge_rows_locked`): `sha256`, `mime_type` application/pdf, the
+  (`storage.merge_rows_locked`): `sha256`, `mime_type` application/pdf,
+  `local_sha256` removed (the file is no conversion any more), the
   winning URL moved to the front of `alt_urls` when it is not the row's own
   `document_url` (`save()` always tries `document_url` first: the winning URL becomes the
   FIRST FALLBACK), and one entry appended to the `artifact_replaced` list
@@ -107,7 +108,7 @@ a CSV with the columns `doc_id, action, candidates, note`:
   page URL(s), rendered by headless Chrome (render guard, PDF check) and, for
   sections, joined in plan order. Same new path; the row follows the
   rendered-row convention: html_path -> the old local_path, sha256 unchanged
-  (the HTML's), `artifact_origin` rendered-page / rendered-sections.
+  (the HTML's), `local_sha256` the rendering's own hash, `artifact_origin` rendered-page / rendered-sections.
   Dry run: `would-render`, Chrome never launched.
   For the three: the row's local_path must be an .html file in raw/ hashing
   to its sha256 and used by no other row; a file already at the new path that
@@ -508,6 +509,7 @@ class _Run:
                                                  "previous_sha256": r.get("sha256") or "",
                                                  "note": plan.note}]
             r["sha256"] = new_sha
+            r.pop("local_sha256", None)      # no conversion any more: sha256 is the file's
             r["mime_type"] = "application/pdf"
             if normalize_url(url) != own:
                 rest = [u for u in (r.get("alt_urls") or [])
@@ -978,6 +980,7 @@ class _Run:
             r["artifact_replaced"] = [*hist, entry]
             r["abstract_path"] = r.get("local_path")
             r.pop("html_path", None)
+            r.pop("local_sha256", None)      # stored as fetched: sha256 is the file's
             r["local_path"], r["mime_type"], r["sha256"] = new_rel, "application/pdf", want
             r["artifact_origin"] = "paper"
             r["artifact_url"] = original
@@ -1062,6 +1065,10 @@ class _Run:
             r["artifact_replaced"] = [*hist, entry]
             r["html_path"] = r.get("local_path")
             r["local_path"], r["mime_type"] = new_rel, "application/pdf"
+            if new_sha:
+                r["local_sha256"] = new_sha  # the rendering's; sha256 stays the page's
+            else:                            # not readable back: no hash rather than a false one
+                r.pop("local_sha256", None)
             r["artifact_origin"] = origin
 
         updated = self._merge_or_clean(plan, row, apply, new_path, keep=False)

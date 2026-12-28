@@ -26,7 +26,7 @@ from .convert import DEFAULT_SKIP_DOCTYPES
 from .htmlpdf import RenderRefused, chrome_print_to_pdf, find_chrome, render_allowed
 from .models import SOURCE_KEY, URL_KEY
 from .sources.bis_speech_text import SpeechTextMissing
-from .storage import (apply_row_updates, is_bis_speech_row, iter_manifest_rows,
+from .storage import (apply_row_updates, file_sha256, is_bis_speech_row, iter_manifest_rows,
                       pdf_file_problem, print_bis_speech, render_pdf_checked)
 
 
@@ -251,7 +251,16 @@ def retry_failed(config: Optional[Config] = None,
     row_updates: dict[str, dict] = {}
     for did, (mime, local, html_path) in updates.items():
         row = row_by_id[did]
+        try:
+            pdf_sha = file_sha256(cfg.resolve_stored_path(local))
+        except OSError as exc:          # the row stays HTML; the next run adopts the PDF
+            failures.append((row.get(URL_KEY), row.get(SOURCE_KEY) or "?"))
+            counts["still-fail"] = counts.get("still-fail", 0) + 1
+            print(f"[retry-html] {local} cannot be read back: {exc} (row left as HTML)",
+                  file=sys.stderr, flush=True)
+            continue
         row["mime_type"], row["local_path"] = mime, local
+        row["local_sha256"] = pdf_sha     # `sha256` stays the page's
         if html_path:
             row["html_path"] = html_path
         row_updates[did] = row

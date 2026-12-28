@@ -2,6 +2,7 @@
 pointed at a private-network URL. No real DNS: every resolver is a fake."""
 from __future__ import annotations
 
+import hashlib
 import socket
 from datetime import date
 
@@ -11,7 +12,7 @@ from cb_corpus import storage as storage_mod
 from cb_corpus.config import Config
 from cb_corpus.htmlpdf import render_allowed
 from cb_corpus.models import DocRecord
-from cb_corpus.storage import Storage
+from cb_corpus.storage import Storage, iter_manifest_rows
 from cb_corpus.taxonomy import DocType
 from tests.conftest import pdf_body
 
@@ -142,6 +143,8 @@ def test_storage_refuses_render_keeps_html_counts_and_warns(tmp_path, monkeypatc
     assert st.save(rec) == "saved"
     assert rendered == []                              # Chrome never launched
     assert rec.mime_type == "text/html" and rec.local_path.endswith(".html")
+    [row] = iter_manifest_rows(st.cfg)
+    assert "local_sha256" not in row                   # stored as fetched
     assert st.render_refused == 1
     err = capsys.readouterr().err
     assert "render refused" in err and "intranet.example" in err
@@ -155,6 +158,9 @@ def test_storage_renders_public_url(tmp_path, monkeypatch):
     assert st.save(rec) == "saved"
     assert rendered == [rec.document_url]
     assert rec.mime_type == "application/pdf" and st.render_refused == 0
+    [row] = iter_manifest_rows(st.cfg)
+    assert row["sha256"] == hashlib.sha256(b"<html>raw</html>").hexdigest()
+    assert row["local_sha256"] == hashlib.sha256(pdf_body(b"%PDF-1.4 stub")).hexdigest()
 
 
 @pytest.mark.filterwarnings("ignore:A test tried to use socket.getaddrinfo")

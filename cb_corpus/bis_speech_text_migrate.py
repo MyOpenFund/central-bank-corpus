@@ -28,7 +28,9 @@ Every converted row appends `{"doc_id", "pdf_sha256", "extract", "at"}` to
 `reports/bis_speech_text.jsonl`: the list of documents to re-embed. Chrome
 PDFs are not byte-stable, so each `--write` adds a line per row again; a
 consumer takes the last line per doc_id. A row still `text/html` (an old
-failed render) gets `mime_type`/`local_path` pointed at the new PDF.
+failed render) gets `mime_type`/`local_path` pointed at the new PDF. Every
+converted row gets `local_sha256`, the new PDF's hash (removed when the PDF
+cannot be read back: the old value would name a file that is gone).
 """
 from __future__ import annotations
 
@@ -145,11 +147,16 @@ def migrate_speech_text(cfg: Optional[Config] = None, *, write: bool = False) ->
         if not occasion:
             _count_no_occasion(counts, doc_id, cfg)
         new_local = cfg.stored_path(pdf_path)
-        if row.get("mime_type") != "application/pdf" or row.get("local_path") != new_local:
-            def merge(r, _p=new_local):
-                r["mime_type"], r["local_path"] = "application/pdf", _p
-                return True
-            merge_rows_locked(cfg, {row.get("source_code") or row.get("bank_code"): {doc_id: merge}})
+
+        def merge(r, _p=new_local, _sha=pdf_sha):
+            before = dict(r)
+            r["mime_type"], r["local_path"] = "application/pdf", _p
+            if _sha:
+                r["local_sha256"] = _sha
+            else:
+                r.pop("local_sha256", None)
+            return r != before
+        merge_rows_locked(cfg, {row.get("source_code") or row.get("bank_code"): {doc_id: merge}})
     return counts
 
 

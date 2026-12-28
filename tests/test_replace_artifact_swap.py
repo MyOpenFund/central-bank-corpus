@@ -127,7 +127,8 @@ PAPER_LINE = ["d1", "paper", f"{RAW} sha256:{sha(PDF)}", "TASK-175 paper"]
 # -- paper ------------------------------------------------------------------------
 
 def test_paper_swap_row_shape(tmp_path):
-    cfg = _setup(tmp_path, [_row(extra={"alt_urls": ["https://x.example/old.pdf"]})])
+    cfg = _setup(tmp_path, [_row(extra={"alt_urls": ["https://x.example/old.pdf"],
+                                        "local_sha256": "ab" * 32})])
     ev = _evidence(tmp_path, cfg)
     s = _run(cfg, _plan(tmp_path, [PAPER_LINE]), write=True, fetch=Fetch({RAW: PDF}),
              evidence=ev)
@@ -135,6 +136,7 @@ def test_paper_swap_row_shape(tmp_path):
     row = _rows(cfg)["d1"]
     assert row["local_path"] == "raw/us/D1/2005/d1.pdf"
     assert row["mime_type"] == "application/pdf" and row["sha256"] == sha(PDF)
+    assert "local_sha256" not in row                    # sha256 is the file's
     assert "html_path" not in row and row["abstract_path"] == "raw/us/D1/2005/d1.html"
     assert row["artifact_origin"] == "paper" and row["artifact_url"] == PAP
     assert row["artifact_captured_at"] == "2005-08-01T00:00:00Z"
@@ -368,6 +370,7 @@ def test_render_page_row_shape(tmp_path):
     assert row["html_path"] == "raw/us/D1/2005/d1.html" and row["sha256"] == sha(HTML)
     assert row["artifact_origin"] == "rendered-page" and "artifact_captured_at" not in row
     assert "abstract_path" not in row
+    assert row["local_sha256"] == sha((cfg.data_dir / row["local_path"]).read_bytes())
     assert f.renders == ["https://www.boj.or.jp/x.htm"]
     assert not is_stampable_owner(row, cfg)
 
@@ -383,7 +386,9 @@ def test_render_sections_joined_in_order(tmp_path):
     reader = PdfReader(io.BytesIO((cfg.data_dir / "raw/us/D1/2005/d1.pdf").read_bytes()))
     assert [p.extract_text().strip() for p in reader.pages] == ["section 0", "section 1",
                                                                 "section 2"]
-    assert _rows(cfg)["d1"]["artifact_origin"] == "rendered-sections"
+    row = _rows(cfg)["d1"]
+    assert row["artifact_origin"] == "rendered-sections" and row["sha256"] == sha(HTML)
+    assert row["local_sha256"] == sha((cfg.data_dir / row["local_path"]).read_bytes())
 
 
 def test_render_failure_writes_nothing(tmp_path):

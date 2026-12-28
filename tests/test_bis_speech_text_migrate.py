@@ -112,6 +112,19 @@ def test_write_reprints_from_the_stored_page_and_reports(tmp_path, printer):
     assert len((cfg.reports_dir / mig.REPORT_NAME).read_text().splitlines()) == 2
 
 
+def test_reprint_refreshes_the_hash_of_the_pdf(tmp_path, printer):
+    old = hashlib.sha256(MENU_PDF).hexdigest()
+    cfg, d = _setup(tmp_path, [dict(_row("aaaa000000000001", S + "20261019-good"),
+                                    local_sha256=old)], {"aaaa000000000001": PAGE})
+    for _ in range(2):                                    # each print gives other bytes
+        mig.migrate_speech_text(cfg, write=True)
+        (row,) = iter_manifest_rows(cfg)
+        found = hashlib.sha256((d / "aaaa000000000001.pdf").read_bytes()).hexdigest()
+        assert row["local_sha256"] == found != old
+        assert row["sha256"] == hashlib.sha256(PAGE).hexdigest()
+        old = found
+
+
 def test_failed_print_leaves_pdf_and_row_untouched(tmp_path, printer):
     cfg, d = _setup(tmp_path, [_row("aaaa000000000001", S + "20261019-good")],
                     {"aaaa000000000001": PAGE})

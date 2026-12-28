@@ -11,6 +11,8 @@ is enabled and Chrome rendering succeeds, a `<doc_id>.pdf` is produced
 alongside it and becomes the canonical artifact (`local_path`, `mime_type`).
 The `html_path` field on the record points to the HTML sibling so downstream
 consumers can fall back if the PDF rendering is missing or unsatisfactory.
+`sha256` is then the HTML's (what the bank served) and `local_sha256` the
+rendered PDF's (the file at `local_path`).
 
 No domain guard: the discovery layer is responsible for handing us URLs we
 want. Dedup is enforced by doc_id (stable hash of bank+type+date+url) and by
@@ -152,6 +154,12 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def file_sha256(path: Path) -> str:
+    """The sha256 (hex) of the file at `path`; OSError when it cannot be read."""
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def pdf_file_problem(path: Path, cfg: Config) -> Optional[str]:
@@ -1470,6 +1478,9 @@ class Storage:
 
         rec.sha256 = digest
         rec.local_path = self.cfg.stored_path(path)
+        # A page printed to PDF: the stored file is not the bytes `digest` names.
+        rec.local_sha256 = (file_sha256(path) if is_html and rec.mime_type == "application/pdf"
+                            else None)
         # The row first, the in-memory index after (TASK-86): a failed
         # append (ENOSPC) must not leave the index claiming a row the
         # manifest does not hold, or the same run would skip the record.

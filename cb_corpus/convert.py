@@ -2,7 +2,8 @@
 
 Walks the manifest, finds every entry whose on-disk artifact is HTML, renders
 the live URL via headless Chrome, replaces the .html with the .pdf, and
-rewrites the manifest entry (mime_type, local_path).
+rewrites the manifest entry (mime_type, local_path, html_path, and
+`local_sha256`, the PDF's own hash: `sha256` stays the page's).
 
 Idempotent: re-running on an already-converted manifest does nothing.
 """
@@ -17,7 +18,7 @@ from .config import Config
 from .htmlpdf import RenderRefused, find_chrome, render_allowed, render_url_to_pdf
 from .models import URL_KEY
 from .sources.bis_speech_text import SpeechTextMissing
-from .storage import (apply_row_updates, is_bis_speech_row, iter_manifest_rows,
+from .storage import (apply_row_updates, file_sha256, is_bis_speech_row, iter_manifest_rows,
                       print_bis_speech, render_pdf_checked)
 
 
@@ -114,6 +115,7 @@ def _convert_one(row: dict, *, dry_run: bool,
             print_bis_speech(html_path.read_bytes(), pdf_path, cfg,
                              title=row.get("title") or "", date_text=row.get("date") or "",
                              url=row.get(URL_KEY), label="convert-html")
+            pdf_sha = file_sha256(pdf_path)
         except SpeechTextMissing as exc:
             print(f"[convert-html] no speech text in {html_path}: {exc}",
                   file=sys.stderr, flush=True)
@@ -122,6 +124,7 @@ def _convert_one(row: dict, *, dry_run: bool,
             return "error"
         row["mime_type"] = "application/pdf"
         row["local_path"] = cfg.stored_path(pdf_path)
+        row["local_sha256"] = pdf_sha
         row["html_path"] = cfg.stored_path(html_path)
         return "converted"
     reason = render_allowed(row.get(URL_KEY) or "", cfg, resolver=resolver)
@@ -141,6 +144,7 @@ def _convert_one(row: dict, *, dry_run: bool,
                                           user_data_dir=user_data_dir,
                                           cfg=cfg, resolver=resolver),
             url=row.get(URL_KEY), label="convert-html")
+        pdf_sha = file_sha256(pdf_path)
     except RenderRefused:
         return "refused"
     except Exception:
@@ -148,6 +152,7 @@ def _convert_one(row: dict, *, dry_run: bool,
     # Keep the source HTML alongside the rendered PDF.
     row["mime_type"] = "application/pdf"
     row["local_path"] = cfg.stored_path(pdf_path)
+    row["local_sha256"] = pdf_sha
     if html_path.exists():
         row["html_path"] = cfg.stored_path(html_path)
     return "converted"

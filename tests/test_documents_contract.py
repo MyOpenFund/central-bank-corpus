@@ -69,6 +69,18 @@ def test_downloaded_rendered_row_keeps_the_html_hash():
     assert checked.extra["html_path"] == "raw/ecb/C1/2022/ceb.html"
 
 
+def test_rendered_row_carries_the_hash_of_its_own_file():
+    """`local_sha256` is an extra for the vault (data-orchestrator reads it
+    there); a file stored as fetched has no such key."""
+    assert "local_sha256" not in _rec().to_row()
+    rec = _rec(mime_type="application/pdf", sha256="ab" * 32, local_sha256="cd" * 32,
+               local_path="raw/ecb/A1/2022/ceb.pdf", html_path="raw/ecb/A1/2022/ceb.html")
+    checked = _check(rec.to_row())
+    assert checked.refusals == () and checked.notices == ()
+    assert checked.columns["sha256"] == "ab" * 32
+    assert checked.extra["local_sha256"] == "cd" * 32
+
+
 def test_undated_row_has_no_precision_nor_kind():
     row = _rec(date=None, date_precision="day").to_row()
     assert row["date"] is None and row["date_precision"] is None and "date_kind" not in row

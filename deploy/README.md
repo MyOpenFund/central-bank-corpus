@@ -261,6 +261,17 @@ backfill): first `command: ["/app/deploy/run-job.sh", "campaign", "policy-dates"
 report `unchanged` only. The image must be the one built from the commit that ships the
 command (§7) before the stack is deployed.
 
+Maintenance example — hash of the converted files (README § Maintenance: the hash of a
+converted file): first `command: ["/app/deploy/run-job.sh", "campaign", "local-sha256"]`
+(dry-run, reads the files on the volume, no network; read the JSON counts per bank in the
+container log and `reports/local_sha256.csv`), then the same with `"--write"`, then the
+dry-run once more: it must report `already-set` (and `as-fetched`) only. `"--banks", "gb"`
+limits it to some banks. Exit 3 means some rows were left without a hash (their `outcome` in
+the CSV says why). The sure ones are written all the same, but `run-job.sh` logs `FAILED rc=3`
+and does not autocommit: the next clean run commits them (§6). No `bis-speech-text`,
+`convert-html`, `retry-html` or `replace-artifact` meanwhile. The vault gets the key at its
+next ingestion, and `reembed` can use it from then on.
+
 Completed migrations, one-shots kept — the `pdf_url` -> `document_url` field rename
 (README § Maintenance: migrate-document-url; NAS 2026-11-19, manifests and
 `download_errors.jsonl`) and the documents contract (README § Maintenance: migrate-contract;

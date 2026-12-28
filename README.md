@@ -104,7 +104,8 @@ builds the list; its commands (`python -m cb_corpus`) are internal and may chang
   Bank of England media URL) reach archive.org intact; a `#fragment` is dropped from the CDX
   query (archive.org indexes URLs without it).
 - **HTML→PDF** (`htmlpdf.py`) → HTML-only documents (e.g. ECB monetary-policy accounts) are
-  rendered to PDF via headless Chrome; the **raw HTML is also kept** (`html_path`). Chrome runs
+  rendered to PDF via headless Chrome; the **raw HTML is also kept** (`html_path`; `sha256` is
+  the HTML's, `local_sha256` the PDF's). Chrome runs
   with `--no-sandbox`, so **every** launch of a URL (Storage, `convert-html`, `retry-html`) goes
   through one guard (`htmlpdf.render_allowed`; the one exception is the local print of a BIS
   speech text, `htmlpdf.render_local_html_to_pdf`: only our own sanitised document, with a CSP
@@ -494,7 +495,8 @@ The dates of a row never change; a date seen on the way (OAI record) is in the e
 kept) and updates the row under the lock: for `paper`, `mime_type` application/pdf,
 `sha256` the PDF's, `html_path` removed, the page in `abstract_path`, `artifact_origin`,
 `artifact_url`, `artifact_captured_at`, `capture_lag_days`, `revision_possible`; for a
-rendering, the rendered-row convention (`html_path` = the page, `sha256` the page's). The
+rendering, the rendered-row convention (`html_path` = the page, `sha256` the page's,
+`local_sha256` the rendering's). The
 previous `html_path` file goes to `raw_orphans/`. It refuses bytes other than the planned
 ones (`changed-since-plan`) and a row changed since the plan (`row-changed-since-plan`),
 both exit 3. Remove the cache after a clean write.
@@ -557,6 +559,30 @@ nothing else: the year never moves, and `doc_id`, paths and URLs do not depend o
 report also lists the lone 1sts and month ends it keeps (`kept-isolated`). `--min-run` sets the
 run length. The manifest is replaced atomically under its lock. Exit 3 when a row changed
 during the run (`row-changed`, left alone), 1 on a bad option.
+
+### Maintenance: the hash of a converted file (local-sha256)
+
+A page printed to PDF keeps the page's hash in `sha256` (what the bank served). The PDF's own
+hash is `local_sha256`, which a reader such as data-orchestrator's `reembed` compares with the
+file at `local_path`. `Storage.save`, `convert-html`, `retry-html`, `bis-speech-text` and
+`replace-artifact` (`render-page`, `render-sections`) write it with the PDF; swapping such a
+row to a real document (`replace`, `paper`) removes it, `sha256` being the file's again. A file
+stored as fetched has no such key. This command fills it on the rows stored before that rule,
+from the files on disk (no network):
+
+```bash
+python -m cb_corpus local-sha256               # dry-run: JSON counts per bank + data/reports/local_sha256.csv
+python -m cb_corpus local-sha256 --write       # apply, then re-run: already-set (and as-fetched) only
+python -m cb_corpus local-sha256 --banks gb    # some banks only
+```
+
+It reads the PDF rows whose `html_path` is set and is another file (3,358 rows in the
+manifests of 2026-12-27), plus any row that already has the key, and adds `local_sha256`,
+nothing else. Exit 3 when a row is left without a sure hash, each listed in the CSV: `missing`,
+`empty`, `unreadable` or `bad-pdf` file (the content check of a download); `differs`, a stored
+`local_sha256` that is not the file's, never overwritten: find out which is wrong, then render
+the page again or restore the file; `damaged`, a document put there by `replace` that no longer
+hashes to `sha256`; `row-changed`, changed by another writer during the run (run again).
 
 ### Maintenance: migrate-document-url (one-shot, 2026-11-19)
 
@@ -788,6 +814,7 @@ cb_corpus/
   vocabulary.py      vocabulary.json (documents-contract codes, generated from the code)
   convert.py / retry_html.py   HTML -> PDF migration and retries
   wp_migrate.py      WP v3 date migration (native bank-site dates, zero re-download)
+  local_sha256.py    local-sha256 (the stored file's own hash, on rows printed from a page)
   fr_month_dates.py  fr-month-dates (stored Banque de France placeholder days -> month)
   wp_dates.py        WP v3 day recovery (PDF /CreationDate + Wayback, committed index)
   repec_check.py     RePEc completeness audit + repec-reconcile
