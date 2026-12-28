@@ -1024,3 +1024,36 @@ def test_run_wp_migrate_write_applies_in_place_and_is_idempotent(tmp_path, monke
     assert summary2["ecb"]["already_day"] == 2
     after2 = {r["doc_id"]: r for r in iter_manifest_rows(cfg)}
     assert after2 == after
+
+
+def _one_ecb_change(tmp_path, monkeypatch):
+    """One manifest row and a report proposing a change for each doc_id asked."""
+    cfg = Config(data_dir=tmp_path)
+    Storage(cfg)
+    cfg.manifest_path.write_text(json.dumps({
+        "doc_id": "d1", "corpus": "central-bank", "source_code": "ecb", "doc_type": "D1",
+        "date": "2026-06-01", "document_url": "https://x/wp1.pdf", "source_url": ""}) + "\n")
+
+    def propose(*doc_ids):
+        changes = [{"doc_id": d, "new_date": "2026-06-03", "native_url": "https://x/wp1.pdf"}
+                   for d in doc_ids]
+        monkeypatch.setattr(wp_migrate, "build_report", lambda *a, **k: ({}, changes))
+    return cfg, propose
+
+
+def test_run_wp_migrate_refuses_a_change_without_a_row_before_writing(tmp_path, monkeypatch):
+    """An exception, not an assert: `python -O` must not remove it."""
+    cfg, propose = _one_ecb_change(tmp_path, monkeypatch)
+    propose("d1", "gone")
+    before = list(iter_manifest_rows(cfg))
+    with pytest.raises(RuntimeError, match=r"matched 1 != 2 changes"):
+        wp_migrate.run_wp_migrate(bank_codes=["ecb"], write=True, config=cfg)
+    assert list(iter_manifest_rows(cfg)) == before
+
+
+def test_run_wp_migrate_raises_when_an_update_did_not_land(tmp_path, monkeypatch):
+    cfg, propose = _one_ecb_change(tmp_path, monkeypatch)
+    propose("d1")
+    monkeypatch.setattr(Storage, "rewrite_manifest", lambda self, updates: 0)
+    with pytest.raises(RuntimeError, match=r"replaced 0 < 1 updates"):
+        wp_migrate.run_wp_migrate(bank_codes=["ecb"], write=True, config=cfg)
