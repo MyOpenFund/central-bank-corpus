@@ -578,11 +578,14 @@ python -m cb_corpus local-sha256 --banks gb    # some banks only
 
 It reads the PDF rows whose `html_path` is set and is another file (3,358 rows in the
 manifests of 2026-12-27), plus any row that already has the key, and adds `local_sha256`,
-nothing else. Exit 3 when a row is left without a sure hash, each listed in the CSV: `missing`,
+nothing else. A filled hash records the file as found, after the PDF check only: it does not
+prove that the file is the conversion of the page. Exit 3 when a row is left without a sure hash, each listed in the CSV: `missing`,
 `empty`, `unreadable` or `bad-pdf` file (the content check of a download); `differs`, a stored
 `local_sha256` that is not the file's, never overwritten: find out which is wrong, then render
 the page again or restore the file; `damaged`, a document put there by `replace` that no longer
-hashes to `sha256`; `row-changed`, changed by another writer during the run (run again).
+hashes to `sha256`; `other-file`, a file that is not the PDF the last conversion recorded (the
+last `artifact_replaced` entry's `to_sha256` or, for a BIS speech, its last `pdf_sha256` in
+`reports/bis_speech_text.jsonl`); `row-changed`, changed by another writer during the run (run again).
 
 ### Maintenance: migrate-document-url (one-shot, 2026-11-19)
 

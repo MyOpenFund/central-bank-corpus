@@ -213,7 +213,7 @@ def test_retry_html_leaves_the_row_when_the_pdf_cannot_be_read_back(elsewhere, m
         raise PermissionError(path)
     monkeypatch.setattr(retry_mod, "file_sha256", unreadable)
     counts = retry_mod.retry_failed(elsewhere, parallelism=1, resolver=public_resolver)
-    assert counts["still-fail"] == 1
+    assert counts == {"refused": 0, "still-fail": 1}     # counted once
     assert elsewhere.manifest_file("ecb").read_bytes() == before
 
 

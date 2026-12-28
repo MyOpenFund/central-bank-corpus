@@ -152,3 +152,94 @@ def test_a_row_changed_during_the_run_is_left_alone(cfg, capsys, monkeypatch, ch
     rc, out, _ = _run(capsys, "--write")
     assert rc == 3 and out["counts"] == {"row-changed": 1}
     assert _read(cfg)["a"] == _row("a", **change)
+
+
+# -- what the corpus already recorded about the file ------------------------
+
+SPEECH = "https://www.bis.org/speeches/20261019-x"
+
+
+def _speech(doc_id, **over):
+    return _row(doc_id, doc_type="C1", document_url=SPEECH, **over)
+
+
+def _render(at, sha256):
+    return {"artifact_replaced": [{"at": at, "action": "render-page", "to_sha256": sha256}]}
+
+
+def _bis_report(cfg, *entries):
+    cfg.reports_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.reports_dir / "bis_speech_text.jsonl").write_text(
+        "".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in entries))
+
+
+def test_a_file_other_than_the_recorded_rendering_is_reported(cfg, capsys):
+    _store(cfg, (_row("same", **_render("2026-12-01T00:00:00+00:00", sha(PDF))), PDF),
+           (_row("other", **_render("2026-12-01T00:00:00+00:00", sha(PAPER))), PDF))
+    rc, _, lines = _run(capsys, "--write")
+    assert rc == 3
+    assert lines["same"]["outcome"] == "filled" and lines["other"]["outcome"] == "other-file"
+    assert sha(PAPER) in lines["other"]["detail"]
+    assert "local_sha256" not in _read(cfg)["other"]
+
+
+def test_the_last_reprint_of_a_speech_is_a_proof(cfg, capsys):
+    t1, t2 = "2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00"
+    _store(cfg, (_speech("same"), PDF), (_speech("other"), PDF), (_speech("unread"), PDF),
+           (_speech("never"), PDF), (_row("policy"), PDF),
+           (_speech("reprinted", **_render(t1, sha(PAPER))), PDF),
+           (_speech("rendered", **_render(t2, sha(PDF))), PDF))
+    _bis_report(cfg, {"doc_id": "same", "pdf_sha256": sha(PAPER), "at": t1},
+                {"doc_id": "same", "pdf_sha256": sha(PDF), "at": t2},      # last line wins
+                {"doc_id": "other", "pdf_sha256": sha(PAPER), "at": t1},
+                {"doc_id": "unread", "pdf_sha256": None, "at": t1},        # proves nothing
+                {"doc_id": "policy", "pdf_sha256": sha(PAPER), "at": t1},  # not a speech row
+                {"doc_id": "reprinted", "pdf_sha256": sha(PDF), "at": t2},
+                {"doc_id": "rendered", "pdf_sha256": sha(PAPER), "at": t1})
+    rc, out, lines = _run(capsys, "--write")
+    assert rc == 3 and out["counts"] == {"filled": 6, "other-file": 1}
+    assert lines["other"]["outcome"] == "other-file"
+    assert "bis_speech_text.jsonl" in lines["other"]["detail"]
+
+
+def test_a_broken_line_of_the_speech_report_is_named(cfg, capsys):
+    _store(cfg, (_speech("a"), PDF))
+    _bis_report(cfg, {"doc_id": "a", "pdf_sha256": sha(PDF), "at": "2026"}, '{"doc_id": "a", "pd',
+                "[1]")
+    assert cli.main(["local-sha256"]) == 0
+    err = capsys.readouterr().err
+    assert "bis_speech_text.jsonl:2" in err and "bis_speech_text.jsonl:3" in err
+
+
+# -- the run itself ---------------------------------------------------------
+
+def test_two_rows_with_one_doc_id_are_both_filled(cfg, capsys):
+    other = {"local_path": "raw/us/A3/2023/a.pdf", "html_path": "raw/us/A3/2023/a.html"}
+    _store(cfg, (_row("a"), PDF), (_row("a", **other), PAPER), (_row("b"), PDF), (_row("b"), PDF))
+    rc, out, _ = _run(capsys, "--write")
+    assert rc == 0 and out["counts"] == {"filled": 4}
+    rows = [json.loads(x) for x in cfg.manifest_file("us").read_text().splitlines()]
+    assert [r["local_sha256"] for r in rows] == [sha(PDF), sha(PAPER), sha(PDF), sha(PDF)]
+
+
+def test_no_report_no_write(cfg, tmp_path):
+    _store(cfg, (_row("a"), PDF))
+    before = cfg.manifest_file("us").read_bytes()
+    with pytest.raises(OSError):
+        lsh.run_local_sha256(cfg, write=True, csv_path=tmp_path / "absent" / "r.csv")
+    assert cfg.manifest_file("us").read_bytes() == before
+
+
+def test_a_stopped_run_has_listed_the_banks_it_wrote(cfg, monkeypatch):
+    _store(cfg, (_row("a", "ecb"), PDF), (_row("b"), PDF))
+    real = lsh.merge_rows_locked
+
+    def killed_at_us(c, merges):
+        if "us" in merges:
+            raise KeyboardInterrupt
+        return real(c, merges)
+    monkeypatch.setattr(lsh, "merge_rows_locked", killed_at_us)
+    with pytest.raises(KeyboardInterrupt):
+        lsh.run_local_sha256(cfg, write=True)
+    with open(cfg.reports_dir / "local_sha256.csv", newline="") as fh:
+        assert [(x["doc_id"], x["outcome"]) for x in csv.DictReader(fh)] == [("a", "filled")]

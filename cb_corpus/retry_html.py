@@ -113,7 +113,7 @@ def retry_failed(config: Optional[Config] = None,
     counts_lock = threading.Lock()
     failures: list[tuple[str, str]] = []
     failures_lock = threading.Lock()
-    updates: dict[str, tuple[str, str, Optional[str]]] = {}
+    updates: dict[str, tuple[str, str, Optional[str], str]] = {}   # last: its count
     updates_lock = threading.Lock()
 
     rows = list(iter_manifest_rows(cfg))
@@ -159,7 +159,7 @@ def retry_failed(config: Optional[Config] = None,
                       file=sys.stderr, flush=True)
                 continue
             updates[row["doc_id"]] = ("application/pdf", cfg.stored_path(pdf_path),
-                                      cfg.stored_path(html_path))
+                                      cfg.stored_path(html_path), "recovered")
             counts["recovered"] = counts.get("recovered", 0) + 1
             continue
         # Reconcile: if a previously-killed retry already produced the PDF,
@@ -173,7 +173,7 @@ def retry_failed(config: Optional[Config] = None,
             if problem is None:
                 updates[row["doc_id"]] = ("application/pdf", cfg.stored_path(pdf_path),
                                           cfg.stored_path(html_path)
-                                          if html_path.exists() else None)
+                                          if html_path.exists() else None, "already-pdf")
                 counts["already-pdf"] = counts.get("already-pdf", 0) + 1
                 continue
             print(f"[retry-html] existing {pdf_path} not adopted: {problem} "
@@ -223,7 +223,7 @@ def retry_failed(config: Optional[Config] = None,
             with updates_lock:
                 updates[row["doc_id"]] = ("application/pdf", cfg.stored_path(pdf_path),
                                           cfg.stored_path(html_path)
-                                          if html_path.exists() else None)
+                                          if html_path.exists() else None, "recovered")
             with counts_lock:
                 counts["recovered"] = counts.get("recovered", 0) + 1
         else:
@@ -249,12 +249,15 @@ def retry_failed(config: Optional[Config] = None,
     # narrowed the race window to milliseconds but never closed it (#18).
     row_by_id = {r.get("doc_id"): r for r in rows}
     row_updates: dict[str, dict] = {}
-    for did, (mime, local, html_path) in updates.items():
+    for did, (mime, local, html_path, counted) in updates.items():
         row = row_by_id[did]
         try:
             pdf_sha = file_sha256(cfg.resolve_stored_path(local))
         except OSError as exc:          # the row stays HTML; the next run adopts the PDF
             failures.append((row.get(URL_KEY), row.get(SOURCE_KEY) or "?"))
+            counts[counted] -= 1        # one row, one count
+            if not counts[counted]:
+                del counts[counted]
             counts["still-fail"] = counts.get("still-fail", 0) + 1
             print(f"[retry-html] {local} cannot be read back: {exc} (row left as HTML)",
                   file=sys.stderr, flush=True)

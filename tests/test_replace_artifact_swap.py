@@ -375,6 +375,16 @@ def test_render_page_row_shape(tmp_path):
     assert not is_stampable_owner(row, cfg)
 
 
+def test_rendering_that_cannot_be_read_back_has_no_hash(tmp_path, monkeypatch):
+    cfg = _setup(tmp_path, [_row(extra={"local_sha256": "ab" * 32})])
+    real = ra._disk
+    monkeypatch.setattr(ra, "_disk", lambda p: (None, "") if p.name == "d1.pdf" else real(p))
+    plan = _plan(tmp_path, [["d1", "render-page", "https://r.example/p", "x"]])
+    s = _run(cfg, plan, write=True, renderer=_fake_renderer({"https://r.example/p": "page"}))
+    assert _one(s)["outcome"] == "rendered"
+    assert "local_sha256" not in _rows(cfg)["d1"]
+
+
 def test_render_sections_joined_in_order(tmp_path):
     from pypdf import PdfReader
     urls = ["https://r.example/p/", "https://r.example/p/a.html", "https://r.example/p/b.html"]

@@ -125,6 +125,23 @@ def test_reprint_refreshes_the_hash_of_the_pdf(tmp_path, printer):
         old = found
 
 
+def test_reprint_that_cannot_be_read_back_drops_the_old_hash(tmp_path, printer, monkeypatch):
+    cfg, d = _setup(tmp_path, [dict(_row("aaaa000000000001", S + "20261019-good"),
+                                    local_sha256="ab" * 32)], {"aaaa000000000001": PAGE})
+    real = mig.print_bis_speech
+
+    def print_then_lose(page, pdf_path, *a, **k):
+        out = real(page, pdf_path, *a, **k)
+        pdf_path.unlink()
+        return out
+    monkeypatch.setattr(mig, "print_bis_speech", print_then_lose)
+    mig.migrate_speech_text(cfg, write=True)
+    (row,) = iter_manifest_rows(cfg)
+    assert "local_sha256" not in row
+    (line,) = (cfg.reports_dir / mig.REPORT_NAME).read_text().splitlines()
+    assert json.loads(line)["pdf_sha256"] is None
+
+
 def test_failed_print_leaves_pdf_and_row_untouched(tmp_path, printer):
     cfg, d = _setup(tmp_path, [_row("aaaa000000000001", S + "20261019-good")],
                     {"aaaa000000000001": PAGE})
@@ -193,7 +210,10 @@ def test_convert_html_prints_a_bis_speech_offline(tmp_path, printer, monkeypatch
     assert counts.get("converted") == 1 and len(printer) == 1
     (row,) = list(iter_manifest_rows(cfg))
     assert row["mime_type"] == "application/pdf"
-    assert (d / "aaaa000000000001.pdf").read_bytes() != MENU_PDF
+    pdf = (d / "aaaa000000000001.pdf").read_bytes()
+    assert pdf != MENU_PDF
+    assert row["local_sha256"] == hashlib.sha256(pdf).hexdigest()
+    assert row["sha256"] == hashlib.sha256(PAGE).hexdigest()
 
 
 def test_convert_html_no_text_leaves_the_row(tmp_path, printer, monkeypatch):
