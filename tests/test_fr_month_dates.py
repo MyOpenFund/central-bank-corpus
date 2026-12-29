@@ -86,6 +86,43 @@ def test_write_touches_date_and_precision_only_and_is_idempotent(cfg, capsys):
     assert cfg.manifest_file("fr").read_bytes() == after
 
 
+def _report(path):
+    with open(path, newline="") as fh:
+        return {x["doc_id"]: (x["old_date"], x["outcome"]) for x in csv.DictReader(fh)}
+
+
+def test_the_report_of_the_write_survives_the_check_after_it(cfg, capsys):
+    """The documented sequence (dry run, --write, then again): the report with
+    the `relabelled` lines is the only list of the old days."""
+    _store(cfg, Y2016)
+    first = cfg.reports_dir / "fr_month_dates.csv"
+    paths = []
+    for args in ([], ["--write"], [], ["--write"]):
+        assert cli.main(["fr-month-dates", *args]) == 0
+        paths.append(json.loads(capsys.readouterr().out)["csv_path"])
+    second = cfg.reports_dir / "fr_month_dates-2.csv"
+    # the dry run's report is replaced, so is the one of a check
+    assert paths == [str(first), str(first), str(second), str(second)]
+    old = {r["doc_id"]: r["date"] for r in Y2016}
+    lines = _report(first)
+    assert {d for d, (_, outcome) in lines.items() if outcome == "relabelled"} == MONTH_2016
+    assert all(day == old[d] for d, (day, _) in lines.items())
+    assert _report(second) == {d: (old[d], "kept-isolated") for d in ("d603", "d605")}
+
+
+def test_a_later_write_keeps_every_earlier_report(cfg, tmp_path):
+    """Also with --csv: a row relabelled by a second --write (another one had
+    changed it in between) gets its own report."""
+    out = tmp_path / "mine.csv"
+    for days in (["2016-01-31"] * 3, ["2015-05-31"] * 3):
+        _store(cfg, [_row(n, day) for n, day in enumerate(days, 1)])
+        fmd.run_fr_month_dates(cfg, write=True, csv_path=str(out))
+    assert _report(out)["d1"] == ("2016-01-31", "relabelled")
+    assert _report(tmp_path / "mine-2.csv")["d1"] == ("2015-05-31", "relabelled")
+    assert fmd.run_fr_month_dates(cfg, csv_path=str(out))["csv_path"] == str(
+        tmp_path / "mine-3.csv")
+
+
 def test_second_run_does_not_extend_a_relabelled_run(cfg):
     """A lone 1st after a run of month ends: once the run is on the 1st too,
     the lone paper must not join it."""

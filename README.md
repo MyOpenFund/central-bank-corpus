@@ -556,7 +556,9 @@ python -m cb_corpus fr-month-dates --write    # apply, then re-run: only kept-is
 It reads the fr D1 rows with `date_source` bank_site and a `day` that comes from the legacy
 pages (not from the new site, whose days are stated) and changes `date` and `date_precision`,
 nothing else: the year never moves, and `doc_id`, paths and URLs do not depend on the day. The
-report also lists the lone 1sts and month ends it keeps (`kept-isolated`). `--min-run` sets the
+report also lists the lone 1sts and month ends it keeps (`kept-isolated`). A report that lists
+`relabelled` rows, the only list of their old days, is never overwritten: the next run writes
+`fr_month_dates-2.csv` beside it (`csv_path` in the JSON). `--min-run` sets the
 run length. The manifest is replaced atomically under its lock. Exit 3 when a row changed
 during the run (`row-changed`, left alone), 1 on a bad option.
 

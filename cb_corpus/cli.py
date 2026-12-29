@@ -511,7 +511,9 @@ def _main(argv: list[str] | None) -> int:
                               "when a row changed during the run.")
     fmd.add_argument("--write", action="store_true", help="apply to the manifest")
     fmd.add_argument("--csv", default="",
-                     help="report CSV path (default reports/fr_month_dates.csv)")
+                     help="report CSV path (default reports/fr_month_dates.csv); a report "
+                          "that lists relabelled rows is never overwritten: the next run "
+                          "writes <name>-2.csv")
     fmd.add_argument("--min-run", type=int, default=_min_run,
                      help="in a year that also has real days, the shortest run of consecutive "
                           "papers on a 1st (or on a month end) read as placeholders "
