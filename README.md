@@ -562,6 +562,22 @@ report also lists the lone 1sts and month ends it keeps (`kept-isolated`). A rep
 run length. The manifest is replaced atomically under its lock. Exit 3 when a row changed
 during the run (`row-changed`, left alone), 1 on a bad option.
 
+The search does not see the new labels yet. The vault takes them at its next ingestion of the
+manifests, but a document already embedded is never offered again, so its points keep the old
+day. After that ingestion, bring them in line with
+[data-orchestrator](https://github.com/MyOpenFund/data-orchestrator) (date keys only, nothing
+is embedded again):
+
+```bash
+data-orchestrator sync-metadata --collection central-bank-e5b-v1            # dry run: "documents to write" is about the number of relabelled rows
+data-orchestrator sync-metadata --collection central-bank-e5b-v1 --write    # apply, then the dry run again: 0 to write
+```
+
+The dry run counts the relabelled rows that are embedded (the manifests of 2026-12-27 have 118
+rows to relabel) and any other row whose dates changed since the last `--write`; its CSV names
+each one: read it first. 0 at the first dry run means that the vault has not ingested the
+manifests yet.
+
 ### Maintenance: the hash of a converted file (local-sha256)
 
 A page printed to PDF keeps the page's hash in `sha256` (what the bank served). The PDF's own
@@ -588,6 +604,10 @@ the page again or restore the file; `damaged`, a document put there by `replace`
 hashes to `sha256`; `other-file`, a file that is not the PDF the last conversion recorded (the
 last `artifact_replaced` entry's `to_sha256` or, for a BIS speech, its last `pdf_sha256` in
 `reports/bis_speech_text.jsonl`); `row-changed`, changed by another writer during the run (run again).
+
+The vault takes the key at its next ingestion of the manifests. `reembed` reads it there: until
+then it refuses a converted file. `sync-metadata` is not needed for this key: it compares the
+dates, and the search does not read the hash.
 
 ### Maintenance: migrate-document-url (one-shot, 2026-11-19)
 
