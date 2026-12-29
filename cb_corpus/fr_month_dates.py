@@ -26,13 +26,17 @@ re-read under the manifest's sidecar lock and the file replaced atomically
 alone (`row-changed`, exit 3). A second run finds nothing to do.
 
 The report lists every relabelled row, and as `kept-isolated` every in-scope
-row on a 1st or a month end that no group covers (it keeps its day).
+row on a 1st or a month end that no group covers (it keeps its day). The row
+itself keeps no trace of its old day, so a report holding `relabelled` lines is
+never overwritten: the next run writes its own beside it, `fr_month_dates-2.csv`.
 """
 from __future__ import annotations
 
 import csv
 from collections import Counter
 from datetime import date
+from itertools import count
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -99,13 +103,27 @@ def plan_relabels(rows, min_run: int = MIN_PLACEHOLDER_RUN) -> list[dict]:
     return out
 
 
+def _report_path(wanted: Path) -> Path:
+    """`wanted`, or the first of `<stem>-2`, `<stem>-3`... that is not the
+    report of a run that relabelled rows."""
+    for n in count(1):
+        path = wanted if n == 1 else wanted.with_name(f"{wanted.stem}-{n}{wanted.suffix}")
+        if not path.is_file():
+            return path
+        with open(path, newline="", encoding="utf-8") as fh:
+            if not any(x.get("outcome") == "relabelled" for x in csv.DictReader(fh)):
+                return path
+
+
 def run_fr_month_dates(cfg: Config, *, write: bool = False, csv_path=None,
                        min_run: int = MIN_PLACEHOLDER_RUN) -> dict:
     """Plan, apply with `write`, write the report CSV; returns the summary
-    (`counts` per outcome, `by_year` for the relabelled rows). Raises
-    ValueError for a `min_run` below 2."""
+    (`counts` per outcome, `by_year` for the relabelled rows, `csv_path`: the
+    report written, see `_report_path`). Raises ValueError for a `min_run`
+    below 2."""
     lines = plan_relabels(iter_manifest_rows(cfg), min_run)
     todo = {x["doc_id"]: x for x in lines if x["outcome"] == "would-relabel"}
+    out = _report_path(Path(csv_path or cfg.reports_dir / "fr_month_dates.csv"))
     if write and todo:
         done: set[str] = set()
 
@@ -122,7 +140,6 @@ def run_fr_month_dates(cfg: Config, *, write: bool = False, csv_path=None,
         merge_rows_locked(cfg, {BANK: {did: relabel(x) for did, x in todo.items()}})
         for did, line in todo.items():
             line["outcome"] = "relabelled" if did in done else "row-changed"
-    out = csv_path or cfg.reports_dir / "fr_month_dates.csv"
     cfg.reports_dir.mkdir(parents=True, exist_ok=True)
     with open(out, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
